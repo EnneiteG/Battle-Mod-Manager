@@ -1,0 +1,292 @@
+﻿param(
+    [Parameter(Mandatory = $true)]
+    [string] $Executable,
+    [switch] $HelpersOnly
+)
+$ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+Add-Type @'
+using System;
+using System.Runtime.InteropServices;
+public static class SmokeWindow {
+    [DllImport("user32.dll")]
+    public static extern bool PostMessage(IntPtr hwnd, uint message, IntPtr wp, IntPtr lp);
+}
+'@
+$exePath = (Resolve-Path -LiteralPath $Executable).Path
+$workspace = Join-Path $PSScriptRoot ('.runs\gui-smoke-' + [Guid]::NewGuid().ToString('N'))
+$game = Join-Path $workspace 'Game'
+$mods = Join-Path $workspace 'Sources'
+$profile = Join-Path $workspace 'Isolated LocalAppData'
+$watch = Join-Path $workspace 'Watched'
+$alpha = Join-Path $mods 'Alpha'
+$update = Join-Path $mods 'Alpha2'
+$rival = Join-Path $mods 'Rival'
+$rivalZip = Join-Path $mods 'Rival.zip'
+$shared = Join-Path $game 'res\shared.bin'
+$extra = Join-Path $game 'res\extra.bin'
+
+function Write-Fixture($path, $value) {
+    [IO.Directory]::CreateDirectory((Split-Path -Parent $path)) | Out-Null
+    [IO.File]::WriteAllText($path, $value)
+}
+
+function Assert-Content($path, $expected) {
+    if ([IO.File]::ReadAllText($path) -cne $expected) {
+        throw "Unexpected contents of $path"
+    }
+}
+
+function Assert-Absent($path) {
+    if (Test-Path -LiteralPath $path) { throw "File should be absent: $path" }
+}
+
+function Wait-Until($description, [scriptblock] $find, $seconds = 14) {
+    $end = [DateTime]::UtcNow.AddSeconds($seconds)
+    do {
+        try {
+            $item = & $find
+            if ($item) { return $item }
+        } catch [System.Windows.Automation.ElementNotAvailableException] {}
+        Start-Sleep -Milliseconds 100
+    } while ([DateTime]::UtcNow -lt $end)
+    throw "Timeout: $description"
+}
+
+function Start-Manager {
+    $psi = New-Object Diagnostics.ProcessStartInfo
+    $psi.FileName = $exePath
+    $psi.UseShellExecute = $false
+    $psi.EnvironmentVariables['LOCALAPPDATA'] = $profile
+    $scratch = Join-Path (Split-Path -Parent $profile) 'scratch'
+    [IO.Directory]::CreateDirectory($scratch) | Out-Null
+    $psi.EnvironmentVariables['TMP'] = $scratch
+    $psi.EnvironmentVariables['TEMP'] = $scratch
+    $process = [Diagnostics.Process]::Start($psi)
+    return $process
+}
+
+function Process-Windows($process) {
+    [Windows.Automation.AutomationElement]::RootElement.FindAll(
+        [Windows.Automation.TreeScope]::Children,
+        [Windows.Automation.PropertyCondition]::new(
+            [Windows.Automation.AutomationElement]::ProcessIdProperty, $process.Id
+        )
+    )
+}
+
+function Main-Window($process) {
+    Wait-Until "main window for process $($process.Id)" {
+        if ($process.HasExited) { throw "Manager exited: $($process.ExitCode)" }
+        Process-Windows $process | Where-Object {
+            $_.Current.Name -eq 'Battle Mod Manager' -and $_.Current.ClassName -ne '#32770'
+        } | Select-Object -First 1
+    }
+}
+
+function Child-ByName($root, $name) {
+    $condition = [Windows.Automation.PropertyCondition]::new(
+        [Windows.Automation.AutomationElement]::NameProperty, $name
+    )
+    $root.FindFirst([Windows.Automation.TreeScope]::Descendants, $condition)
+}
+
+function Find-Node($name) {
+    Wait-Until "control $name" { Child-ByName $script:root $name }
+}
+
+function Invoke-Node($name) {
+    $node = Wait-Until "enabled control $name" {
+        $candidate = Child-ByName $script:root $name
+        if ($candidate -and $candidate.Current.IsEnabled) { $candidate }
+    }
+    $node.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
+}
+
+function Toggle-Node($name) {
+    $node = Find-Node $name
+    $node.GetCurrentPattern([Windows.Automation.TogglePattern]::Pattern).Toggle()
+}
+
+function Select-NativePath($path) {
+    $dialog = Wait-Until "Windows file picker" {
+        $script:root.FindFirst(
+            [Windows.Automation.TreeScope]::Descendants,
+            [Windows.Automation.PropertyCondition]::new(
+                [Windows.Automation.AutomationElement]::ClassNameProperty, '#32770'
+            )
+        )
+    }
+    $field = Wait-Until "file picker name field" {
+        $dialog.FindAll([Windows.Automation.TreeScope]::Descendants,
+            [Windows.Automation.PropertyCondition]::new(
+                [Windows.Automation.AutomationElement]::ControlTypeProperty,
+                [Windows.Automation.ControlType]::Edit
+            )
+        ) | Where-Object {
+            $_.Current.AutomationId -eq '1152' -or
+            $_.Current.Name -match '^File name|^Nom du (fichier|dossier)|^Folder|^Dossier'
+        } | Select-Object -First 1
+    }
+    $field.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).SetValue($path)
+    $submit = $dialog.FindFirst(
+        [Windows.Automation.TreeScope]::Descendants,
+        [Windows.Automation.AndCondition]::new(
+            [Windows.Automation.PropertyCondition]::new(
+                [Windows.Automation.AutomationElement]::AutomationIdProperty, '1'
+            ),
+            [Windows.Automation.PropertyCondition]::new(
+                [Windows.Automation.AutomationElement]::ControlTypeProperty, [Windows.Automation.ControlType]::Button
+            )
+        )
+    )
+    if (!$submit) { throw 'Cannot find file picker confirmation button' }
+    $submit.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
+}
+
+function Confirm-Status($name) {
+    Find-Node $name | Out-Null
+}
+
+function Restart-Manager {
+    Close-Manager
+    if (!$script:process.WaitForExit(7000)) { throw 'Manager failed to close' }
+    $script:process = Start-Manager
+    $script:root = Main-Window $script:process
+}
+
+function Close-Manager {
+    if ($script:root) {
+        $hwnd = [IntPtr]$script:root.Current.NativeWindowHandle
+        $null = [SmokeWindow]::PostMessage($hwnd, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero)
+    }
+}
+
+if ($HelpersOnly) { return }
+
+Write-Fixture $shared 'vanilla'
+Write-Fixture (Join-Path $alpha 'files\res\shared.bin') 'alpha-v1'
+Write-Fixture (Join-Path $alpha 'files\res\extra.bin') 'alpha-only'
+Write-Fixture (Join-Path $update 'files\res\shared.bin') 'alpha-v2'
+Write-Fixture (Join-Path $rival 'files\res\shared.bin') 'rival'
+[IO.Directory]::CreateDirectory((Join-Path $game 'alternate')) | Out-Null
+[IO.Directory]::CreateDirectory($watch) | Out-Null
+Compress-Archive -LiteralPath (Join-Path $rival 'files') -DestinationPath $rivalZip
+
+try {
+    $process = Start-Manager
+    $root = Main-Window $process
+    Invoke-Node 'Choose game folder…'
+    Select-NativePath $game
+    Confirm-Status 'Check the mods you want to install or uninstall.'
+    Invoke-Node 'Language'
+    Invoke-Node 'Français'
+    Confirm-Status 'Mods de cette installation'
+    Write-Output 'OK: English launch, native game chooser and French language switching'
+
+    Invoke-Node 'Ajouter un mod…'
+    Invoke-Node 'Choisir un dossier…'
+    Select-NativePath $alpha
+    Confirm-Status 'Remplacement — res/shared.bin'
+    Confirm-Status 'Ajout — res/extra.bin'
+    Invoke-Node 'Ajouter à la liste'
+    Confirm-Status 'Mod ajouté à la liste. Cochez-le puis cliquez sur Installer.'
+    Assert-Content $shared 'vanilla'
+    Assert-Absent $extra
+    Toggle-Node 'Alpha'
+    Confirm-Status 'Inactif dans le gestionnaire'
+    Invoke-Node 'Retirer de la liste…'
+    Confirm-Status 'Retirer ce mod de la liste ? Aucun fichier du jeu ne sera modifié.'
+    Invoke-Node 'Annuler'
+    Invoke-Node 'Installer'
+    Confirm-Status 'Sélection appliquée. Mods actifs : 1. Fichiers modifiés : 2.'
+    Assert-Content $shared 'alpha-v1'
+    Assert-Content $extra 'alpha-only'
+    Write-Output 'OK: folder preview, catalogue-only add, check and apply'
+
+    Invoke-Node 'Ajouter un mod…'
+    Invoke-Node 'Choisir un ZIP…'
+    Select-NativePath $rivalZip
+    Confirm-Status 'Remplacement — res/shared.bin'
+    Invoke-Node 'Changer la cible…'
+    Select-NativePath (Join-Path $game 'alternate')
+    Confirm-Status 'Ajout — alternate/res/shared.bin'
+    Invoke-Node 'Changer la cible…'
+    Select-NativePath $game
+    Confirm-Status 'Remplacement — res/shared.bin'
+    Invoke-Node 'Ajouter à la liste'
+    Toggle-Node 'Rival'
+    Confirm-Status 'Ces mods ne peuvent pas être installés ensemble :'
+    Confirm-Status 'res/shared.bin : Alpha / Rival'
+    if ((Find-Node 'Installer').Current.IsEnabled) { throw 'Install should be disabled on conflicts' }
+    Write-Output 'OK: ZIP preview, destination remapping, conflict with an unchecked active mod'
+
+    Toggle-Node 'Alpha'
+    Invoke-Node 'Désinstaller'
+    Wait-Until 'restoration after uncheck' { !(Test-Path -LiteralPath $extra) } | Out-Null
+    Assert-Content $shared 'vanilla'
+    Toggle-Node 'Alpha'
+    Invoke-Node 'Installer'
+    Wait-Until 'reactivation' { Test-Path -LiteralPath $extra } | Out-Null
+    Assert-Content $shared 'alpha-v1'
+    Invoke-Node 'Mettre à jour…'
+    Invoke-Node 'Choisir un dossier…'
+    Select-NativePath $update
+    Confirm-Status 'Retiré de cette version — res/extra.bin'
+    Invoke-Node 'Mettre à jour'
+    Confirm-Status 'Mod mis à jour.'
+    Assert-Content $shared 'alpha-v2'
+    Assert-Absent $extra
+    Confirm-Status 'Actif dans le gestionnaire'
+    Invoke-Node 'Retirer de la liste…'
+    Confirm-Status 'Ce mod est installé. Le désinstaller et le retirer de la liste ?'
+    Invoke-Node 'Désinstaller et retirer'
+    Confirm-Status 'Mod retiré.'
+    Assert-Content $shared 'vanilla'
+    Assert-Absent $extra
+    Write-Output 'OK: uncheck restores, active update removes obsolete file, removal restores original'
+
+    Invoke-Node 'Ajouter un répertoire de mods…'
+    Select-NativePath $watch
+    Confirm-Status "Répertoire suivi : $watch"
+    Write-Fixture (Join-Path $watch 'Later\files\res\watched.bin') 'later'
+    Confirm-Status 'Later'
+    Assert-Absent (Join-Path $game 'res\watched.bin')
+    # A manually copied file matches the mod before the manager activates it.
+    Write-Fixture (Join-Path $game 'res\watched.bin') 'later'
+    Toggle-Node 'Later'
+    Invoke-Node 'Installer'
+    Confirm-Status 'Sélection appliquée. Mods actifs : 1. Les fichiers du jeu correspondaient déjà à cette sélection ; aucun fichier modifié.'
+    Confirm-Status 'Actif dans le gestionnaire'
+    if ((Find-Node 'Installer').Current.IsEnabled -or (Find-Node 'Désinstaller').Current.IsEnabled) { throw 'Actions should require checked mods' }
+    Restart-Manager
+    Confirm-Status 'Mods de cette installation'
+    Confirm-Status $game
+    Confirm-Status 'Later'
+    Confirm-Status 'Actif dans le gestionnaire'
+    Toggle-Node 'Later'
+    Invoke-Node 'Désinstaller'
+    Confirm-Status 'Sélection appliquée. Mods actifs : 0. Les fichiers du jeu correspondaient déjà à cette sélection ; aucun fichier modifié.'
+    Assert-Content (Join-Path $game 'res\watched.bin') 'later'
+    Invoke-Node 'Langue'
+    Invoke-Node 'English'
+    Confirm-Status 'Mods for this installation'
+    Write-Output 'OK: watched parent detects new mod without activation, language and game persist on restart'
+    Write-Output "SHA-256: $((Get-FileHash -LiteralPath $exePath).Hash)"
+    Write-Output "Synthetic workspace: $workspace"
+} catch {
+    Write-Output "Synthetic workspace: $workspace"
+    if ($root) {
+        Write-Output "Window: $($root.Current.Name) [$($root.Current.ClassName)]"
+        $root.FindAll([Windows.Automation.TreeScope]::Children, [Windows.Automation.Condition]::TrueCondition) |
+            ForEach-Object {
+                Write-Output ("  {0} [enabled={1}, id={2}, type={3}]" -f $_.Current.Name, $_.Current.IsEnabled, $_.Current.AutomationId, $_.Current.ControlType.ProgrammaticName)
+            }
+    }
+    throw
+} finally {
+    if ($process -and !$process.HasExited) {
+        Close-Manager
+        if (!$process.WaitForExit(3000)) { $process.Kill() }
+    }
+}

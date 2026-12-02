@@ -1,0 +1,20 @@
+[package]
+name = "powerbattle-engine"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+hex = "0.4"
+rawzip = "0.5.3"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+tempfile = "3"
+thiserror = "2"
+unicode-casefold = "0.2"
+uuid = { version = "1", features = ["v4"] }
+walkdir = "2"
+zip = { version = "7.4", default-features = false, features = ["deflate-flate2-zlib-rs", "bzip2", "lzma"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Globalization", "Win32_Storage_FileSystem", "Win32_System_IO"] }

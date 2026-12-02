@@ -1,0 +1,82 @@
+# Battle Mod Manager
+
+English · [Français](README.fr.md)
+
+A Windows mod manager by **EnneiteG** for the 2025 remaster of *Star Wars
+Episode I: Jedi Power Battles*. Install mods from a folder or ZIP, switch
+between them, and restore the files they replaced. You can use it with a mod
+exported from BMDBattle or with a mod made by someone else.
+
+## Run on Windows
+
+1. Download **`Battle-Mod-Manager.exe`** from
+   [Releases](https://github.com/EnneiteG/Battle-Mod-Manager/releases) and run it.
+   This standalone Windows x64 executable needs no Python, Blender or Rust installation.
+2. Choose your **game installation folder**. Click **Add a mod…**, choose a folder or ZIP, and
+   review where its files will go. Use **Change destination…** to select another
+   directory inside the game. Adding it to the list doesn’t install it.
+3. Close the game, check the mods you want, then click **Install**.
+   The green **Active in manager** label shows which mods are active.
+   If two mods conflict, the manager shows the affected files.
+4. To uninstall a mod, check its box and click **Uninstall**. Unchecked mods
+   keep their current state. Replaced files are restored
+   to their previous state; files added by the mod are removed. **Remove from
+   list…** removes the catalog entry. If the mod is marked **Active in manager**,
+   you also need to confirm that you want to uninstall it.
+   If matching files were already present before activation, the manager
+   doesn't rewrite them and leaves them in place when you deactivate the mod.
+
+For a BMDBattle export, select the folder **containing** `res`, not `res`
+itself. To install a newer version, use **Update…**. If the mod is already
+active, confirming the update applies it immediately, so close the game first.
+
+**Add mod directory…** lets you select a parent folder and imports its mods and newly detected folders and ZIPs into the
+list without activating them. The **Language** menu switches between English
+and French. The manager remembers the language and last game and stores its mod
+library and backups in `%LOCALAPPDATA%\PowerBattle Mod Manager\`.
+
+## Switch between versions
+
+The Windows builds share the existing profile format. Close one before opening
+the other. The original executable, **`PowerBattle-Mod-Manager.exe`** is the legacy Python build. You can also run the Python source below. No conversion is needed
+for the profile scenarios described in the [validation report](BILAN-RUST.fr.md).
+
+## Build, run and test from source
+
+Run these commands from the repository root in PowerShell, with the
+stable Rust MSVC x64 toolchain and Visual Studio C++ Build Tools with a Windows
+SDK. The build was tested with Rust 1.93.1. The target directory isolates the
+build outputs; `crt-static` links the C runtime into the executable.
+
+```powershell
+$env:CARGO_TARGET_DIR = Join-Path $PWD '.test-tmp/rust-gui-target'
+$env:RUSTFLAGS = '-C target-feature=+crt-static'
+cargo build --locked --release --target x86_64-pc-windows-msvc --manifest-path rust/gui/Cargo.toml
+$exe = Join-Path $env:CARGO_TARGET_DIR 'x86_64-pc-windows-msvc/release/Battle-Mod-Manager.exe'
+& $exe
+```
+
+In another PowerShell, run the engine tests. The GUI scripts require an
+interactive Windows desktop, and the transition script also requires Python
+3.11 with Tkinter. For these scripts, `$exe` can be the absolute path to the
+built or delivered Rust executable. The optional transition test requires a copy of the historical Python
+executable `PowerBattle-Mod-Manager.exe` in `dist/`.
+
+```powershell
+$env:CARGO_TARGET_DIR = Join-Path $PWD '.test-tmp/rust-validation-engine'
+cargo test --locked --manifest-path rust/engine/Cargo.toml
+$exe = (Resolve-Path '.test-tmp/rust-gui-target/x86_64-pc-windows-msvc/release/Battle-Mod-Manager.exe').Path
+powershell -NoProfile -File rust/compat/gui-smoke.ps1 $exe
+$reference = (Resolve-Path 'dist/PowerBattle-Mod-Manager.exe').Path
+powershell -NoProfile -File rust/compat/gui-transition.ps1 $exe $reference
+```
+
+The scripts create isolated profiles and synthetic game directories. See
+[profile format and test procedures](rust/compat/README.md).
+
+### Python reference
+
+```powershell
+py -3.11 -B tools/mod_app.py
+py -3.11 -B -m unittest discover -s tests -v
+```

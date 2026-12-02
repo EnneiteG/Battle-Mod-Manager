@@ -1,0 +1,455 @@
+use powerbattle_engine::{Error, Manager, PreviewKind, Profile};
+use serde_json::json;
+use sha2::{Digest, Sha256};
+use std::fs::{self, File};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use tempfile::TempDir;
+use zip::{CompressionMethod, ZipWriter, write::SimpleFileOptions};
+
+struct TestLibrary {
+    tmp: TempDir,
+    game: PathBuf,
+    home: PathBuf,
+}
+
+impl TestLibrary {
+    fn new() -> Self {
+        let tmp = tempfile::tempdir().unwrap();
+        let game = tmp.path().join("game");
+        let home = tmp.path().join("home");
+        fs::create_dir(&game).unwrap();
+        Self { tmp, game, home }
+    }
+
+    fn open(&self) -> Manager {
+        Manager::open(&self.home, &self.game).unwrap()
+    }
+
+    fn pack(&self, name: &str, files: &[(&str, &[u8])]) -> PathBuf {
+        let dir = self.tmp.path().join(name);
+        for (rel, bytes) in files {
+            put(dir.join(rel), bytes);
+        }
+        dir
+    }
+
+    fn zip(&self, name: &str, files: &[(&str, &[u8])], compression: CompressionMethod) -> PathBuf {
+        let archive = self.tmp.path().join(name);
+        let mut zip = ZipWriter::new(File::create(&archive).unwrap());
+        let options = SimpleFileOptions::default().compression_method(compression);
+        for (name, data) in files {
+            zip.start_file(*name, options).unwrap();
+            zip.write_all(data).unwrap();
+        }
+        zip.finish().unwrap();
+        archive
+    }
+
+    fn db(&self) -> PathBuf {
+        fs::read_dir(self.home.join("installations"))
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path()
+    }
+}
+
+fn put(path: impl AsRef<Path>, data: &[u8]) {
+    let path = path.as_ref();
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(path, data).unwrap();
+}
+
+fn sha(data: &[u8]) -> String {
+    hex::encode(Sha256::digest(data))
+}
+
+#[cfg(windows)]
+#[test]
+fn persists_files_beyond_win32_max_path() {
+    let library = TestLibrary::new();
+    let home = library.home.join("p".repeat(200));
+    let payload = library.pack("payload", &[("files/res/example.bin", b"mod")]);
+    let watched = library.tmp.path().join("watched");
+    fs::create_dir(&watched).unwrap();
+    let mut manager = Manager::open(&home, &library.game).unwrap();
+    manager.watch(&watched).unwrap();
+    let preview = manager.preview(payload, None).unwrap();
+    manager.register("example", preview.spec, false).unwrap();
+    assert_eq!(manager.apply(["example"]).unwrap(), 1);
+    drop(manager);
+    let manager = Manager::open(&home, &library.game).unwrap();
+    assert_eq!(manager.state().active, ["example"]);
+    assert_eq!(
+        fs::read(library.game.join("res/example.bin")).unwrap(),
+        b"mod"
+    );
+}
+
+#[test]
+fn zip_preview_update_inactive_then_active_and_restore() {
+    let library = TestLibrary::new();
+    let mut manager = library.open();
+    let original = library.game.join("res/sound/sample");
+    put(&original, b"\x00original\xff");
+    put(library.game.join("unrelated"), b"keep");
+    let v1 = library.zip(
+        "download.zip",
+        &[("wrapper/files/sample", b"v1")],
+        CompressionMethod::Deflated,
+    );
+    let preview = manager.preview(&v1, Some("res/sound")).unwrap();
+    assert_eq!(preview.name, "download");
+    assert_eq!(preview.entries[0].kind, PreviewKind::Replace);
+    manager.register("voice", preview.spec, false).unwrap();
+    let v2 = library.zip(
+        "v2.zip",
+        &[
+            ("wrapper/res/sound/sample", b"v2"),
+            ("wrapper/res/sound/old-addition", b"old"),
+        ],
+        CompressionMethod::Bzip2,
+    );
+    let preview = manager.preview(&v2, None).unwrap();
+    manager.register("voice", preview.spec, true).unwrap();
+    assert_eq!(fs::read(&original).unwrap(), b"\x00original\xff");
+    assert_eq!(manager.apply(["voice"]).unwrap(), 2);
+    assert_eq!(fs::read(&original).unwrap(), b"v2");
+    let v3 = library.pack(
+        "v3",
+        &[
+            ("res/sound/sample", b"v3"),
+            ("res/sound/new-addition", b"new"),
+        ],
+    );
+    let preview = manager.preview(&v3, None).unwrap();
+    manager.register("voice", preview.spec, true).unwrap();
+    assert_eq!(fs::read(&original).unwrap(), b"v3");
+    assert!(!original.with_file_name("old-addition").exists());
+    fs::read(original.with_file_name("new-addition")).unwrap();
+    drop(manager);
+    let mut manager = library.open();
+    assert_eq!(manager.state().active, ["voice"]);
+    assert_eq!(manager.remove("voice").unwrap(), 2);
+    assert_eq!(fs::read(&original).unwrap(), b"\x00original\xff");
+    assert!(!original.with_file_name("new-addition").exists());
+    assert_eq!(fs::read(library.game.join("unrelated")).unwrap(), b"keep");
+}
+
+#[test]
+fn conflicts_and_external_changes_do_not_touch_files() {
+    let library = TestLibrary::new();
+    let mut manager = library.open();
+    manager
+        .add(library.pack("one", &[("asset", b"1")]))
+        .unwrap();
+    manager
+        .add(library.pack("two", &[("asset", b"2")]))
+        .unwrap();
+    manager
+        .add(library.pack("same", &[("asset", b"1")]))
+        .unwrap();
+    manager
+        .add(library.pack("nested", &[("asset/inside", b"nested")]))
+        .unwrap();
+    assert!(matches!(
+        manager.apply(["one", "two"]),
+        Err(Error::Conflicts(_))
+    ));
+    assert!(matches!(
+        manager.apply(["one", "nested"]),
+        Err(Error::Conflicts(_))
+    ));
+    let asset = library.game.join("asset");
+    assert!(!asset.exists());
+    assert_eq!(manager.apply(["one", "same"]).unwrap(), 1);
+    put(&asset, b"outside");
+    assert!(manager.apply(std::iter::empty::<&str>()).is_err());
+    assert_eq!(fs::read(&asset).unwrap(), b"outside");
+    assert_eq!(manager.state().active, ["one", "same"]);
+    assert!(!library.db().join("pending.json").exists());
+}
+
+#[test]
+fn infers_complete_suffix_and_allows_ambiguous_path_to_be_remapped() {
+    let library = TestLibrary::new();
+    let manager = library.open();
+    put(library.game.join("res/model/hero/body"), b"base");
+    let pack = library.pack(
+        "skin",
+        &[
+            ("skin/hero/body", b"modified"),
+            ("README.md", b"documentation"),
+        ],
+    );
+    let preview = manager.preview(&pack, None).unwrap();
+    assert_eq!(preview.prefix, "res/model/");
+    assert_eq!(preview.entries[0].path, "res/model/hero/body");
+    assert_eq!(preview.entries.len(), 1);
+    put(library.game.join("res/other/hero/body"), b"base");
+    assert!(matches!(
+        manager.preview(&pack, None),
+        Err(Error::AmbiguousDestination)
+    ));
+    let preview = manager.preview(&pack, Some("res/other")).unwrap();
+    assert_eq!(preview.entries[0].path, "res/other/hero/body");
+}
+
+#[test]
+fn imports_lzma_archive_written_by_python_zipfile() {
+    // Recorded from Python 3.11 zipfile.ZipFile with ZIP_LZMA and the default
+    // properties. This exercises the ZIP flavor of LZMA without needing Python.
+    let bytes = hex::decode(concat!(
+        "504b03043f0002000e00000021005387279b210000000d000000180000007772",
+        "61707065642f66696c65732f73616d706c652e62696e090405005d0000800000",
+        "00140e2fbfe5269572bd7ee6bcf77a1014a6fff8fda000504b01023f003f0002",
+        "000e00000021005387279b210000000d00000018000000000000000000000080",
+        "0100000000777261707065642f66696c65732f73616d706c652e62696e504b05",
+        "06000000000100010046000000570000000000",
+    ))
+    .unwrap();
+    let library = TestLibrary::new();
+    let archive = library.tmp.path().join("lzma.zip");
+    put(&archive, &bytes);
+    let mut manager = library.open();
+    manager.add(&archive).unwrap();
+    manager.apply(["lzma"]).unwrap();
+    assert_eq!(
+        fs::read(library.game.join("sample.bin")).unwrap(),
+        b"\x00LZMA sample\xff"
+    );
+}
+
+#[test]
+fn rejects_traversal_links_duplicate_targets_and_bad_zip_crc() {
+    let library = TestLibrary::new();
+    let manager = library.open();
+    let escape = library.zip(
+        "escape.zip",
+        &[("../escape", b"x")],
+        CompressionMethod::Stored,
+    );
+    assert!(manager.preview(escape, None).is_err());
+    assert!(!library.tmp.path().join("escape").exists());
+    let reserved = library.zip(
+        "reserved.zip",
+        &[("files/CoM¹.txt", b"x")],
+        CompressionMethod::Stored,
+    );
+    assert!(manager.preview(reserved, None).is_err());
+    let duplicate = library.zip(
+        "duplicate.zip",
+        &[("a", b"x"), ("A", b"x")],
+        CompressionMethod::Stored,
+    );
+    assert!(manager.preview(duplicate, None).is_err());
+    let duplicate = library.tmp.path().join("exact-duplicate.zip");
+    let mut zip = rawzip::ZipArchiveWriter::new(File::create(&duplicate).unwrap());
+    for data in [b"first".as_slice(), b"second"] {
+        let (mut entry, config) = zip.new_file("same").start().unwrap();
+        let mut writer = config.wrap(&mut entry);
+        writer.write_all(data).unwrap();
+        let (_, descriptor) = writer.finish().unwrap();
+        entry.finish(descriptor).unwrap();
+    }
+    zip.finish().unwrap();
+    assert!(manager.preview(duplicate, None).is_err());
+    let symlink = library.tmp.path().join("link.zip");
+    let mut zip = ZipWriter::new(File::create(&symlink).unwrap());
+    zip.add_symlink("alias", "../outside", SimpleFileOptions::default())
+        .unwrap();
+    zip.finish().unwrap();
+    assert!(manager.preview(symlink, None).is_err());
+    let damaged = library.zip(
+        "damaged.zip",
+        &[("asset", b"synthetic CRC content")],
+        CompressionMethod::Stored,
+    );
+    let mut bytes = fs::read(&damaged).unwrap();
+    let offset = bytes
+        .windows(b"synthetic CRC content".len())
+        .position(|slice| slice == b"synthetic CRC content")
+        .unwrap();
+    bytes[offset] ^= 0xff;
+    put(&damaged, &bytes);
+    assert!(manager.preview(damaged, None).is_err());
+    assert!(manager.state().mods.is_empty());
+}
+
+#[test]
+fn damaged_backup_blocks_restoration_before_any_game_write() {
+    let library = TestLibrary::new();
+    let old = library.game.join("old");
+    let extra = library.game.join("extra");
+    put(&old, b"personal");
+    let mut manager = library.open();
+    manager
+        .add(library.pack("pack", &[("extra", b"bonus"), ("old", b"new")]))
+        .unwrap();
+    manager.apply(["pack"]).unwrap();
+    put(
+        library.home.join("objects").join(sha(b"personal")),
+        b"damaged",
+    );
+    assert!(manager.remove("pack").is_err());
+    assert_eq!(manager.state().active, ["pack"]);
+    assert_eq!(fs::read(&old).unwrap(), b"new");
+    assert_eq!(fs::read(&extra).unwrap(), b"bonus");
+    assert!(!library.db().join("pending.json").exists());
+}
+
+#[test]
+fn declarative_patches_compose_and_preserve_original_bytes() {
+    let library = TestLibrary::new();
+    let mut manager = library.open();
+    let asset = library.game.join("payload");
+    put(&asset, b"abcdef");
+    let write = |name, offset, value, result: &[u8]| {
+        let manifest = json!({
+            "format": 1,
+            "targets": { "payload": {
+                "base_sha256": sha(b"abcdef"),
+                "result_sha256": sha(result),
+                "writes": [[offset, value]],
+            } }
+        });
+        library.pack(
+            name,
+            &[("powerbattle-patch.json", manifest.to_string().as_bytes())],
+        )
+    };
+    manager.add(write("A", 0, "58 59", b"XYcdef")).unwrap();
+    manager.add(write("B", 5, "21 3f", b"abcde!?")).unwrap();
+    manager.add(write("Both", 1, "5a", b"aZcdef")).unwrap();
+    manager.add(write("Corrupt", 0, "58", b"wrong")).unwrap();
+    assert!(matches!(
+        manager.apply(["A", "Both"]),
+        Err(Error::Conflicts(_))
+    ));
+    assert!(manager.apply(["Corrupt"]).is_err());
+    assert_eq!(fs::read(&asset).unwrap(), b"abcdef");
+    assert_eq!(manager.apply(["A", "B"]).unwrap(), 1);
+    assert_eq!(fs::read(&asset).unwrap(), b"XYcde!?");
+    assert_eq!(manager.apply(["B"]).unwrap(), 1);
+    assert_eq!(fs::read(&asset).unwrap(), b"abcde!?");
+    manager.apply(std::iter::empty::<&str>()).unwrap();
+    assert_eq!(fs::read(&asset).unwrap(), b"abcdef");
+}
+
+#[test]
+fn watched_catalog_never_installs_or_readds_removed_mods() {
+    let library = TestLibrary::new();
+    let mut manager = library.open();
+    let parent = library.tmp.path().join("downloads");
+    let a = parent.join("A/files/one");
+    put(&a, b"a");
+    put(parent.join("A/readme.md"), b"docs");
+    manager.watch(&parent).unwrap();
+    assert_eq!(manager.scan_repositories().unwrap().added, ["A"]);
+    assert!(!library.game.join("one").exists());
+    manager.apply(["A"]).unwrap();
+    assert!(!library.game.join("readme.md").exists());
+    let archive = library.zip("B.zip", &[("two", b"b")], CompressionMethod::Stored);
+    fs::rename(&archive, parent.join("B.zip")).unwrap();
+    drop(manager);
+    let mut manager = library.open();
+    assert_eq!(manager.scan_repositories().unwrap().added, ["B"]);
+    assert_eq!(manager.state().active, ["A"]);
+    assert!(!library.game.join("two").exists());
+    manager.remove("B").unwrap();
+    assert!(manager.scan_repositories().unwrap().added.is_empty());
+    assert_eq!(fs::read(library.game.join("one")).unwrap(), b"a");
+}
+
+#[test]
+fn profile_keeps_preferences_catalogues_and_exclusive_access() {
+    let library = TestLibrary::new();
+    let profile = Profile::open(&library.home).unwrap();
+    assert!(matches!(Profile::open(&library.home), Err(Error::Locked)));
+    profile.set_language("fr").unwrap();
+    profile.set_last_game(&library.game).unwrap();
+    let mut manager = profile.manager(&library.game).unwrap();
+    let mut stale = profile.manager(&library.game).unwrap();
+    manager
+        .add(library.pack("one", &[("asset", b"1")]))
+        .unwrap();
+    assert!(stale.add(library.pack("two", &[("asset", b"2")])).is_err());
+    let game2 = library.tmp.path().join("second game");
+    fs::create_dir(&game2).unwrap();
+    let another = profile.manager(&game2).unwrap();
+    assert!(another.state().mods.is_empty());
+    drop(profile);
+    assert!(matches!(Profile::open(&library.home), Err(Error::Locked)));
+    drop((manager, stale, another));
+    let profile = Profile::open(&library.home).unwrap();
+    assert_eq!(profile.preferences().unwrap().language, "fr");
+    assert_eq!(
+        profile.last_game().unwrap().unwrap(),
+        profile.manager(&library.game).unwrap().root()
+    );
+}
+
+#[test]
+fn journal_recovers_or_preserves_unexpected_external_change() {
+    let library = TestLibrary::new();
+    let extra = library.game.join("extra");
+    let old = library.game.join("old");
+    put(&old, b"original");
+    let mut manager = library.open();
+    manager
+        .add(library.pack("pack", &[("extra", b"added"), ("old", b"new")]))
+        .unwrap();
+    drop(manager);
+    put(
+        library.home.join("objects").join(sha(b"original")),
+        b"original",
+    );
+    put(&extra, b"added");
+    put(&old, b"outside");
+    let journal = library.db().join("pending.json");
+    let data = json!({
+        "id": "1234567890abcdef1234567890abcdef",
+        "changes": { "extra": [null, sha(b"added")], "old": [sha(b"original"), sha(b"new")] }
+    });
+    put(&journal, data.to_string().as_bytes());
+    assert!(Manager::open(&library.home, &library.game).is_err());
+    assert_eq!(fs::read(&old).unwrap(), b"outside");
+    assert_eq!(fs::read(&extra).unwrap(), b"added");
+    assert!(journal.exists());
+    put(&old, b"new");
+    let manager = library.open();
+    assert!(manager.state().active.is_empty());
+    assert_eq!(fs::read(&old).unwrap(), b"original");
+    assert!(!extra.exists());
+    assert!(!journal.exists());
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_write_failure_rolls_back_earlier_replacement() {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::Storage::FileSystem::{FILE_SHARE_READ, FILE_SHARE_WRITE};
+
+    let library = TestLibrary::new();
+    let old = library.game.join("old");
+    put(&old, b"personal");
+    let blocked = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+        .open(&old)
+        .unwrap();
+    let mut manager = library.open();
+    manager
+        .add(library.pack("pack", &[("extra", b"bonus"), ("old", b"new")]))
+        .unwrap();
+    assert!(manager.apply(["pack"]).is_err());
+    assert!(!library.game.join("extra").exists());
+    assert_eq!(fs::read(&old).unwrap(), b"personal");
+    assert!(!library.db().join("pending.json").exists());
+    drop((blocked, manager));
+    let mut manager = library.open();
+    assert!(manager.state().active.is_empty());
+    assert_eq!(manager.apply(["pack"]).unwrap(), 2);
+}

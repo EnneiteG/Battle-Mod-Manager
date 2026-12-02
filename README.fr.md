@@ -1,0 +1,89 @@
+# Battle Mod Manager
+
+[English](README.md) · Français
+
+Un gestionnaire de mods Windows par **EnneiteG** pour le remaster de 2025 de
+*Star Wars Episode I: Jedi Power Battles*. Installez des mods depuis un dossier
+ou un ZIP, changez de sélection et restaurez les fichiers remplacés. Il accepte
+les dossiers exportés par BMDBattle comme les mods créés par d’autres joueurs.
+
+## Lancer le gestionnaire sous Windows
+
+1. Téléchargez **`Battle-Mod-Manager.exe`** depuis les
+   [releases GitHub](https://github.com/EnneiteG/Battle-Mod-Manager/releases), puis lancez-le.
+   C’est un exécutable autonome pour Windows x64 :
+   ni Python, ni Blender, ni Rust ne sont nécessaires à son utilisation.
+2. Choisissez le **dossier d’installation du jeu**, cliquez sur **Ajouter un mod…**,
+   choisissez son dossier ou son ZIP, puis vérifiez les destinations proposées. **Changer la cible…**
+   permet de choisir un autre dossier à l’intérieur du jeu. Ajouter le mod à
+   la liste ne l’installe pas encore.
+3. Fermez le jeu, cochez les mods souhaités, puis cliquez sur
+   **Installer**. Le libellé vert **Actif dans le gestionnaire** indique les
+   mods actifs. En cas de conflit, le gestionnaire indique
+   quels fichiers sont concernés.
+4. Pour désinstaller un mod, cochez-le puis cliquez sur **Désinstaller**.
+   Les mods non cochés gardent leur état actuel. Les
+   fichiers remplacés retrouvent leur état précédent ; ceux ajoutés par le mod
+   sont retirés. **Retirer de la liste…** enlève l’entrée du catalogue. Si le
+   mod est marqué **Actif dans le gestionnaire**, il faut aussi confirmer sa désinstallation.
+   Si ses fichiers étaient déjà présents à l’identique avant son activation, le
+   gestionnaire n’a rien à réécrire et les laisse en place à la désactivation.
+
+Pour un export BMDBattle, choisissez le dossier **qui contient** `res`, pas
+`res` lui-même. Pour installer une nouvelle version, utilisez **Mettre à jour…**.
+Si le mod est déjà actif, la confirmation applique la mise à jour immédiatement :
+fermez d’abord le jeu.
+
+**Ajouter un répertoire de mods…** ajoute à la liste les mods du dossier parent
+choisi et continue à détecter les nouveaux dossiers et ZIP, sans les activer. Le menu **Langue** permet de passer du français
+à l’anglais. La langue, le dernier jeu, la bibliothèque de mods et les
+sauvegardes sont conservés dans `%LOCALAPPDATA%\PowerBattle Mod Manager\`.
+
+## Passer d’une version à l’autre
+
+Les exécutables Windows partagent le format de profil existant. Fermez l’un
+avant de lancer l’autre. L’exécutable d’origine, **`PowerBattle-Mod-Manager.exe`**
+est l’ancienne version Python. Elle peut aussi être lancée depuis les sources.
+Les profils décrits dans le [bilan de validation](BILAN-RUST.fr.md) n’ont
+nécessité aucune conversion.
+
+## Construire, lancer et tester depuis les sources
+
+Depuis la racine du dépôt dans PowerShell, utilisez la chaîne Rust
+stable MSVC x64, les outils de compilation C++ de Visual Studio et un SDK
+Windows. La construction a été vérifiée avec Rust 1.93.1. Le dossier cible
+isole les résultats ; `crt-static` lie la bibliothèque d’exécution C à
+l’exécutable.
+
+```powershell
+$env:CARGO_TARGET_DIR = Join-Path $PWD '.test-tmp/rust-gui-target'
+$env:RUSTFLAGS = '-C target-feature=+crt-static'
+cargo build --locked --release --target x86_64-pc-windows-msvc --manifest-path rust/gui/Cargo.toml
+$exe = Join-Path $env:CARGO_TARGET_DIR 'x86_64-pc-windows-msvc/release/Battle-Mod-Manager.exe'
+& $exe
+```
+
+Dans un autre PowerShell, lancez les tests du moteur. Les scripts de fenêtre
+demandent un bureau Windows interactif ; le script de transition demande
+aussi Python 3.11 et Tkinter. Pour les scripts, `$exe` peut désigner le chemin
+absolu de l’exécutable construit ou livré. Le test de transition facultatif
+nécessite une copie de l’ancien exécutable Python `PowerBattle-Mod-Manager.exe` dans `dist/`.
+
+```powershell
+$env:CARGO_TARGET_DIR = Join-Path $PWD '.test-tmp/rust-validation-engine'
+cargo test --locked --manifest-path rust/engine/Cargo.toml
+$exe = (Resolve-Path '.test-tmp/rust-gui-target/x86_64-pc-windows-msvc/release/Battle-Mod-Manager.exe').Path
+powershell -NoProfile -File rust/compat/gui-smoke.ps1 $exe
+$reference = (Resolve-Path 'dist/PowerBattle-Mod-Manager.exe').Path
+powershell -NoProfile -File rust/compat/gui-transition.ps1 $exe $reference
+```
+
+Les scripts créent des profils isolés et des dossiers de jeu fictifs.
+Voir le [format de profil et les procédures d’essai](rust/compat/README.md).
+
+### Référence Python
+
+```powershell
+py -3.11 -B tools/mod_app.py
+py -3.11 -B -m unittest discover -s tests -v
+```
