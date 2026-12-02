@@ -5,7 +5,8 @@ English · [Français](README.fr.md)
 A Windows mod manager by **EnneiteG** for the 2025 remaster of *Star Wars
 Episode I: Jedi Power Battles*. Install mods from a folder or ZIP, switch
 between them, and restore the files they replaced. You can use it with a mod
-exported from BMDBattle or with a mod made by someone else.
+exported from [BMDBattle](https://github.com/EnneiteG/BMDBattle), the Blender
+extension for editing the game’s models, or with a mod made by someone else.
 
 ## Run on Windows
 
