@@ -259,22 +259,43 @@ try {
     Confirm-Status 'Sélection appliquée. Mods actifs : 1. Les fichiers du jeu correspondaient déjà à cette sélection ; aucun fichier modifié.'
     Confirm-Status 'Actif dans le gestionnaire'
     if ((Find-Node 'Installer').Current.IsEnabled -or (Find-Node 'Désinstaller').Current.IsEnabled) { throw 'Actions should require checked mods' }
+    Write-Fixture (Join-Path $watch 'Later\files\res\watched.bin') 'startup version'
     Restart-Manager
     Confirm-Status 'Mods de cette installation'
     Confirm-Status $game
     Confirm-Status 'Later'
     Confirm-Status 'Actif dans le gestionnaire'
+    Confirm-Status 'Mods mis à jour : Later'
+    Assert-Content (Join-Path $game 'res\watched.bin') 'startup version'
+    Write-Fixture (Join-Path $watch 'Later\files\res\watched.bin') 'refresh version'
+    Invoke-Node 'Actualiser la liste'
+    Wait-Until 'installed bytes refreshed' { [IO.File]::ReadAllText((Join-Path $game 'res\watched.bin')) -eq 'refresh version' } | Out-Null
     Move-Item -LiteralPath (Join-Path $watch 'Later') -Destination (Join-Path $workspace 'Archived Later')
     Invoke-Node 'Actualiser la liste'
-    Confirm-Status 'La liste est à jour.'
+    Confirm-Status 'Attention'
+    Restart-Manager
+    Confirm-Status 'Attention'
     Confirm-Status 'Later'
     Toggle-Node 'Later'
     Invoke-Node 'Désinstaller'
-    Confirm-Status 'Sélection appliquée. Mods actifs : 0. Les fichiers du jeu correspondaient déjà à cette sélection ; aucun fichier modifié.'
+    Confirm-Status 'Sélection appliquée. Mods actifs : 0. Fichiers modifiés : 1.'
     Assert-Content (Join-Path $game 'res\watched.bin') 'later'
-    Invoke-Node 'Actualiser la liste'
+    Restart-Manager
     Confirm-Status 'Retirés de la liste : Later'
     if (Child-ByName $root 'Later') { throw 'Inactive mod with missing source was not removed' }
+    Toggle-Node 'Rival'
+    Invoke-Node 'Installer'
+    Wait-Until 'Rival installed' { [IO.File]::ReadAllText($shared) -eq 'rival' } | Out-Null
+    Write-Fixture $shared 'manual edit'
+    Toggle-Node 'Rival'
+    Invoke-Node 'Désinstaller'
+    Confirm-Status 'res/shared.bin'
+    Invoke-Node 'Annuler'
+    Confirm-Status 'Actif dans le gestionnaire'
+    Invoke-Node 'Désinstaller'
+    Invoke-Node 'Conserver les modifications et désinstaller'
+    Confirm-Status 'Inactif dans le gestionnaire'
+    Assert-Content $shared 'manual edit'
     Invoke-Node 'Langue'
     Invoke-Node 'English'
     Confirm-Status 'Mods for this installation'

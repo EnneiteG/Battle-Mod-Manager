@@ -41,10 +41,19 @@ choisi et continue à détecter les nouveaux dossiers et ZIP, sans les activer. 
 à l’anglais. La langue, le dernier jeu, la bibliothèque de mods et les
 sauvegardes sont conservés dans `%LOCALAPPDATA%\PowerBattle Mod Manager\`.
 
-**Actualiser la liste** détecte les nouveaux mods et retire les mods inactifs
-dont le dossier ou le ZIP a disparu des répertoires suivis. Un mod actif reste
-dans la liste pour pouvoir être désinstallé. Si un répertoire est inaccessible,
-ses entrées sont conservées.
+Si un fichier a été remplacé ou supprimé à la main, la désinstallation affiche
+son chemin. **Conserver les modifications et désinstaller** laisse les fichiers
+listés en l’état, désinstalle les autres fichiers et rend le mod inactif.
+**Annuler** laisse le mod actif. Un fichier encore utilisé par un autre mod
+actif reste protégé.
+
+Au démarrage et avec **Actualiser la liste**, le gestionnaire relit les dossiers
+et les ZIP des répertoires suivis. Il actualise les fichiers de sa bibliothèque
+et applique les mises à jour des mods actifs au jeu. Les nouveaux mods et les
+mods inactifs ne sont pas installés. Si une source disparaît, le mod inactif est
+retiré de la liste ; un mod actif reste désinstallable et porte la mention
+**Attention**. Survolez-la pour afficher l’explication. Si le répertoire suivi
+lui-même est inaccessible, ses entrées sont conservées.
 
 ## Passer d'une version à l'autre
 

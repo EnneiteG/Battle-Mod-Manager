@@ -7,6 +7,48 @@ use std::path::{Path, PathBuf};
 
 type Repositories = BTreeMap<String, Vec<String>>;
 
+#[derive(Default)]
+struct RepositoryInventory {
+    directories: BTreeSet<String>,
+    paths: BTreeMap<String, PathBuf>,
+    by_name: BTreeMap<String, PathBuf>,
+    missing: BTreeSet<String>,
+    offline: BTreeSet<String>,
+}
+
+enum ModSource<'a> {
+    Present(&'a Path),
+    Missing,
+    UntrackedOrOffline,
+}
+
+impl RepositoryInventory {
+    fn source(&self, name: &str, spec: &ModSpec) -> ModSource<'_> {
+        let key = casefold(name);
+        let zip = format!("{key}.zip");
+        if let Some(original) = &spec.import_source {
+            if let Some(path) = self.paths.get(&casefold(original)) {
+                return ModSource::Present(path);
+            }
+            // A same-named mod must not replace a manual import from outside
+            // the watched directories, or one from an inaccessible directory.
+            if !Path::new(original).parent().and_then(Path::to_str)
+                .is_some_and(|p| self.directories.contains(&casefold(p))) {
+                return ModSource::UntrackedOrOffline;
+            }
+        } else if !self.by_name.contains_key(&key) && !self.missing.contains(&key) && !self.missing.contains(&zip) {
+            return ModSource::UntrackedOrOffline;
+        }
+        if let Some(path) = self.by_name.get(&key) {
+            ModSource::Present(path)
+        } else if self.offline.contains(&key) || self.offline.contains(&zip) {
+            ModSource::UntrackedOrOffline
+        } else {
+            ModSource::Missing
+        }
+    }
+}
+
 #[derive(Debug)]
 pub struct Manager {
     pub(crate) profile: Profile,
@@ -18,7 +60,9 @@ pub struct Manager {
 #[derive(Debug, Default)]
 pub struct ScanResult {
     pub added: Vec<String>,
+    pub updated: Vec<String>,
     pub removed: Vec<String>,
+    pub missing_active: BTreeSet<String>,
     pub errors: Vec<ScanError>,
 }
 
@@ -198,6 +242,14 @@ impl Manager {
         &mut self,
         selection: impl IntoIterator<Item = T>,
     ) -> Result<usize> {
+        self.apply_preserving(selection, &BTreeSet::new())
+    }
+
+    pub fn apply_preserving<T: AsRef<str>>(
+        &mut self,
+        selection: impl IntoIterator<Item = T>,
+        keep_modified: &BTreeSet<String>,
+    ) -> Result<usize> {
         let profile = self.profile.clone();
         let _operation = profile.operation();
         self.check_current()?;
@@ -208,17 +260,21 @@ impl Manager {
             .collect::<BTreeSet<_>>()
             .into_iter()
             .collect();
-        self.apply_state(state)
+        self.apply_state_preserving(state, keep_modified)
     }
 
     pub fn remove(&mut self, name: &str) -> Result<usize> {
+        self.remove_preserving(name, &BTreeSet::new())
+    }
+
+    pub fn remove_preserving(&mut self, name: &str, keep_modified: &BTreeSet<String>) -> Result<usize> {
         let profile = self.profile.clone();
         let _operation = profile.operation();
         self.check_current()?;
         let mut state = self.state.clone();
         state.mods.remove(name).ok_or_else(|| unknown_mod(name))?;
         state.active.retain(|active| active != name);
-        self.apply_state(state)
+        self.apply_state_preserving(state, keep_modified)
     }
 
     pub fn watch(&mut self, parent: impl AsRef<Path>) -> Result<()> {
@@ -257,16 +313,16 @@ impl Manager {
         let mut result = ScanResult::default();
         let mut changed = false;
         let mut known: BTreeSet<_> = self.state.mods.keys().map(|name| casefold(name)).collect();
-        let mut missing = BTreeSet::new();
-        let mut present = BTreeSet::new();
-        let mut scanned_dirs = BTreeMap::new();
+        let mut inventory = RepositoryInventory::default();
+        let imported: BTreeSet<_> = self.state.mods.values()
+            .filter_map(|spec| spec.import_source.as_deref().map(casefold)).collect();
         for (dirname, seen) in &mut repositories {
             let parent = Path::new(dirname);
             let children = match self.repository_children(parent) {
                 Ok(children) => children,
                 Err(error) => {
                     // This directory may still supply a mod missing from another one.
-                    present.extend(seen.iter().cloned());
+                    inventory.offline.extend(seen.iter().cloned());
                     result.errors.push(ScanError {
                         source: parent.into(),
                         error,
@@ -275,54 +331,48 @@ impl Manager {
                 }
             };
             if refresh {
-                let entries: BTreeSet<_> = children.iter().filter_map(|path| {
-                    path.file_name()?.to_str().map(casefold)
-                }).collect();
-                missing.extend(seen.iter().filter(|key| !entries.contains(*key)).cloned());
-                present.extend(entries.iter().cloned());
-                scanned_dirs.insert(casefold(dirname), entries);
+                let entries: BTreeSet<_> = children.iter().map(|(_, key, _)| key).collect();
+                inventory.missing.extend(seen.iter().filter(|key| !entries.contains(key)).cloned());
+                inventory.directories.insert(casefold(dirname));
             }
-            for path in children {
-                match self.discover(&path, seen, &mut known, &mut result.added) {
-                    Ok(remembered) => changed |= remembered,
-                    Err(error) => result.errors.push(ScanError {
-                        source: path,
-                        error,
-                    }),
+            for (path, key, name) in children {
+                let name_key = casefold(&name);
+                let path_key = casefold(text(&path)?);
+                if refresh {
+                    inventory.paths.insert(path_key.clone(), path.clone());
+                    inventory.by_name.entry(name_key.clone()).or_insert_with(|| path.clone());
                 }
+                if seen.contains(&key) {
+                    continue;
+                }
+                if !known.contains(&name_key) && !imported.contains(&path_key) {
+                    match self.preview(&path, None).and_then(|p| self.register_inner(&name, p.spec, false)) {
+                        Ok(()) => {
+                            known.insert(name_key);
+                            result.added.push(name);
+                        }
+                        Err(error) => {
+                            result.errors.push(ScanError { source: path, error });
+                            continue;
+                        }
+                    }
+                }
+                seen.push(key);
+                changed = true;
             }
         }
         if refresh {
-            // A folder and a ZIP can supply the same mod, including across directories.
-            let supplied = |name: &str| present.contains(name) || present.contains(&format!("{name}.zip"));
-            let mut state = self.state.clone();
-            state.mods.retain(|name, spec| {
-                let key = casefold(name);
-                let disappeared = if let Some(source) = &spec.import_source {
-                    let path = Path::new(source);
-                    path.parent().and_then(Path::to_str)
-                        .and_then(|parent| scanned_dirs.get(&casefold(parent)))
-                        .zip(path.file_name().and_then(|name| name.to_str()))
-                        .is_some_and(|(entries, filename)| !entries.contains(&casefold(filename)))
-                } else {
-                    missing.contains(&key) || missing.contains(&format!("{key}.zip"))
-                };
-                if disappeared && !supplied(&key) && !state.active.contains(name) {
-                    result.removed.push(name.clone());
-                    false
-                } else {
-                    true
-                }
-            });
-            if !result.removed.is_empty() {
-                self.commit(state)?;
-            }
+            self.refresh_contents(&inventory, &mut result)?;
             // Forget a vanished source once the catalogue entry is gone, so a
             // restored folder/ZIP is discoverable again. Keep active entries tracked.
             known = self.state.mods.keys().map(|name| casefold(name)).collect();
-            for seen in repositories.values_mut() {
+            for (dirname, seen) in &mut repositories {
+                if !inventory.directories.contains(&casefold(dirname)) {
+                    continue;
+                }
                 let before = seen.len();
-                seen.retain(|key| !missing.contains(key) || present.contains(key)
+                seen.retain(|key| !inventory.missing.contains(key)
+                    || inventory.paths.contains_key(&casefold(&Path::new(dirname).join(key).to_string_lossy()))
                     || known.contains(key) || key.strip_suffix(".zip").is_some_and(|stem| known.contains(stem)));
                 changed |= before != seen.len();
             }
@@ -333,58 +383,88 @@ impl Manager {
         Ok(result)
     }
 
-    fn repository_children(&self, parent: &Path) -> Result<Vec<PathBuf>> {
+    fn refresh_contents(&mut self, inventory: &RepositoryInventory, result: &mut ScanResult) -> Result<()> {
+        let mut state = self.state.clone();
+        let mut active_updates = BTreeMap::new();
+        for (name, spec) in &self.state.mods {
+            if result.added.contains(name) {
+                continue;
+            }
+            let source = match inventory.source(name, spec) {
+                ModSource::Present(path) => path,
+                ModSource::Missing => {
+                    if state.active.contains(name) {
+                        result.missing_active.insert(name.clone());
+                    } else {
+                        state.mods.remove(name);
+                        result.removed.push(name.clone());
+                    }
+                    continue;
+                }
+                ModSource::UntrackedOrOffline => continue,
+            };
+            let next = match self.preview_import(source, spec.import_destination.as_deref(), Some(spec)) {
+                Ok(preview) => preview.spec,
+                Err(error) => {
+                    result.errors.push(ScanError { source: source.to_owned(), error });
+                    continue;
+                }
+            };
+            if spec.files != next.files || spec.patches != next.patches {
+                if state.active.contains(name) {
+                    active_updates.insert(name.clone(), next);
+                    continue;
+                }
+                result.updated.push(name.clone());
+            } else if spec.import_source.is_none() || spec.import_source == next.import_source {
+                // Merely reading an unchanged pack must not rewrite a legacy
+                // profile (including immediately after journal recovery).
+                continue;
+            }
+            state.mods.insert(name.clone(), next);
+        }
+        if state != self.state {
+            self.commit(state)?;
+        }
+        // Plan installed mods together so shared targets can change atomically.
+        if !active_updates.is_empty() {
+            let mut state = self.state.clone();
+            let names: Vec<_> = active_updates.keys().cloned().collect();
+            state.mods.extend(active_updates);
+            match self.apply_state(state) {
+                Ok(_) => result.updated.extend(names),
+                Err(error) => result.errors.push(ScanError { source: self.root.clone(), error }),
+            }
+        }
+        Ok(())
+    }
+
+    fn repository_children(&self, parent: &Path) -> Result<Vec<(PathBuf, String, String)>> {
         let parent = fs::canonical(parent)?;
         self.check_separate(&parent)?;
-        let mut children = read_dir(&parent)
-            .at(&parent)?
-            .map(|entry| entry.map(|entry| entry.path()))
-            .collect::<std::io::Result<Vec<_>>>()
-            .at(&parent)?;
+        let mut children = Vec::new();
+        for entry in read_dir(&parent).at(&parent)? {
+            let path = entry.at(&parent)?.path();
+            let filename = path.file_name().and_then(|s| s.to_str()).ok_or_else(|| fs::unsafe_path(&path))?;
+            if filename.starts_with('.') {
+                continue;
+            }
+            let meta = symlink_metadata(&path).at(&path)?;
+            if fs::is_link(&meta) {
+                continue;
+            }
+            let key = casefold(filename);
+            let name = if meta.is_dir() {
+                filename
+            } else if meta.is_file() && key.ends_with(".zip") {
+                path.file_stem().and_then(|s| s.to_str()).ok_or_else(|| fs::unsafe_path(&path))?
+            } else {
+                continue;
+            }.to_owned();
+            children.push((path, key, name));
+        }
         children.sort();
         Ok(children)
     }
 
-    fn discover(
-        &mut self,
-        path: &Path,
-        seen: &mut Vec<String>,
-        known: &mut BTreeSet<String>,
-        added: &mut Vec<String>,
-    ) -> Result<bool> {
-        let filename = path
-            .file_name()
-            .and_then(|name| name.to_str())
-            .ok_or_else(|| fs::unsafe_path(path))?;
-        let key = casefold(filename);
-        if filename.starts_with('.') || seen.contains(&key) {
-            return Ok(false);
-        }
-        let meta = symlink_metadata(path).at(path)?;
-        if fs::is_link(&meta) {
-            return Ok(false);
-        }
-        let name = if meta.is_dir() {
-            filename
-        } else if meta.is_file()
-            && path
-                .extension()
-                .is_some_and(|ext| ext.eq_ignore_ascii_case("zip"))
-        {
-            path.file_stem()
-                .and_then(|stem| stem.to_str())
-                .ok_or_else(|| fs::unsafe_path(path))?
-        } else {
-            return Ok(false);
-        };
-        let name_key = casefold(name);
-        if !known.contains(&name_key) {
-            let preview = self.preview(path, None)?;
-            self.register_inner(name, preview.spec, false)?;
-            known.insert(name_key);
-            added.push(name.into());
-        }
-        seen.push(key);
-        Ok(true)
-    }
 }

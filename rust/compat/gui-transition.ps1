@@ -158,7 +158,8 @@ try {
     Confirm-Status 'Fichier modifié hors du gestionnaire : res/replaced.bin'
     Invoke-Node 'OK'
     Remove-Primary
-    Confirm-Status 'Fichier modifié hors du gestionnaire : res/replaced.bin'
+    Confirm-Status 'res/replaced.bin'
+    Invoke-Node 'Annuler'
     Close-Rust
     Fixture check $run external
     Write-Output 'OK: external bytes protected during update and removal'

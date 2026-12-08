@@ -10,13 +10,18 @@ use powerbattle_engine::{Error, Manager, ModSpec, Preview, Profile, Result, Scan
 
 pub type Text = (&'static str, &'static str);
 
+#[derive(Clone)]
+pub enum SelectionChange {
+    Apply(BTreeSet<String>),
+    Remove(String),
+}
+
 pub enum Job {
     Start,
     Open(PathBuf),
     Preview(PathBuf, Option<String>),
     Register(String, ModSpec, bool),
-    Apply(BTreeSet<String>),
-    Remove(String),
+    Change(SelectionChange, BTreeSet<String>),
     Watch(PathBuf),
     Scan,
     Refresh,
@@ -28,11 +33,13 @@ pub enum Outcome {
         french: bool,
         previous: Result<Option<PathBuf>>,
     },
-    Opened(Result<()>),
+    Opened(Result<()>, Result<ScanResult>),
     Previewed(Result<Preview>),
     Registered(bool),
     Applied(usize),
     Removed(String),
+    ReviewModified(SelectionChange, BTreeSet<String>),
+    UninstalledKeepingFiles(usize),
     Watching(PathBuf),
     Scanned(Result<ScanResult>),
     Refreshed(Result<ScanResult>),
@@ -86,10 +93,11 @@ impl Backend {
                 )))
             }
             Job::Open(path) => match self.profile().manager(path) {
-                Ok(manager) => {
+                Ok(mut manager) => {
                     let saved = self.profile().set_last_game(manager.root());
+                    let scan = manager.refresh_repositories();
                     self.manager = Some(manager);
-                    Outcome::Opened(saved)
+                    Outcome::Opened(saved, scan)
                 }
                 Err(error) => failed(("Cannot open installation", "Ouverture impossible"))(error),
             },
@@ -105,16 +113,21 @@ impl Backend {
                 } else {
                     ("Cannot add mod", "Ajout impossible")
                 })),
-            Job::Apply(selected) => self
-                .installation()
-                .apply(&selected)
-                .map(Outcome::Applied)
-                .unwrap_or_else(failed(("Cannot apply selection", "Application impossible"))),
-            Job::Remove(name) => self
-                .installation()
-                .remove(&name)
-                .map(|_| Outcome::Removed(name))
-                .unwrap_or_else(failed(("Cannot remove mod", "Retrait impossible"))),
+            Job::Change(change, keep) => {
+                let result = match &change {
+                    SelectionChange::Apply(selected) => self.installation().apply_preserving(selected, &keep),
+                    SelectionChange::Remove(name) => self.installation().remove_preserving(name, &keep),
+                };
+                match result {
+                    Ok(files) if !keep.is_empty() => Outcome::UninstalledKeepingFiles(files),
+                    Ok(files) => match change {
+                        SelectionChange::Apply(_) => Outcome::Applied(files),
+                        SelectionChange::Remove(name) => Outcome::Removed(name),
+                    },
+                    Err(Error::ModifiedOnUninstall(paths)) => Outcome::ReviewModified(change, paths),
+                    Err(error) => Outcome::Failed(("Cannot apply selection", "Application impossible"), error),
+                }
+            }
             Job::Watch(path) => self
                 .installation()
                 .watch(&path)

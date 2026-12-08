@@ -46,14 +46,18 @@ impl Manager {
     /// Read a folder or archive and stage its content-addressed objects.
     /// Neither the catalogue nor the game files are changed by an overview.
     pub fn preview(&self, source: impl AsRef<Path>, destination: Option<&str>) -> Result<Preview> {
-        let source = fs::canonical(source.as_ref())?;
+        self.preview_import(source.as_ref(), destination, None)
+    }
+
+    pub(crate) fn preview_import(&self, source: &Path, destination: Option<&str>, previous: Option<&ModSpec>) -> Result<Preview> {
+        let source = fs::canonical(source)?;
         self.check_separate(&source)?;
         let meta = symlink_metadata(&source).at(&source)?;
         if fs::is_link(&meta) || !(meta.is_dir() || meta.is_file()) {
             return Err(fs::unsafe_path(&source));
         }
         let mut preview = if meta.is_dir() {
-            self.preview_folder(&source, basename(&source)?, destination)?
+            self.preview_folder(&source, basename(&source)?, destination, previous)?
         } else {
             let name = source
                 .file_stem()
@@ -64,9 +68,10 @@ impl Manager {
             create_dir_all(&folder).at(&folder)?;
             extract_zip(&source, &folder)?;
             let payload = unwrap_zip(&folder, name)?;
-            self.preview_folder(&payload, name, destination)?
+            self.preview_folder(&payload, name, destination, previous)?
         };
         preview.spec.import_source = Some(text(&source)?.to_owned());
+        preview.spec.import_destination = Some(preview.prefix.trim_end_matches('/').to_owned());
         Ok(preview)
     }
 
@@ -75,6 +80,7 @@ impl Manager {
         folder: &Path,
         name: &str,
         destination: Option<&str>,
+        previous: Option<&ModSpec>,
     ) -> Result<Preview> {
         let manifest_path = fs::path_at(folder, MANIFEST, false)?;
         let manifest = fs::json::<Manifest>(&manifest_path)?;
@@ -94,7 +100,27 @@ impl Manager {
         } else {
             (payload.to_owned(), Some(String::new()), paths)
         };
-        let prefix = match destination {
+        // Older profiles only stored final targets. Recover their destination
+        // from matching payload paths, including manually remapped imports.
+        let mut prefixes = BTreeSet::new();
+        if destination.is_none() && let Some(previous) = previous {
+            let targets: BTreeSet<_> = previous.targets().collect();
+            let suffixes = paths.iter().map(|p| text(p.strip_prefix(&payload).unwrap()))
+                .chain(manifest.iter().flat_map(|m| m.targets.keys().map(|s| Ok(s.as_str()))));
+            for suffix in suffixes {
+                let suffix = relative(suffix?)?.to_lowercase();
+                if targets.contains(suffix.as_str()) {
+                    prefixes.insert(String::new());
+                } else {
+                    let tail = format!("/{suffix}");
+                    prefixes.extend(targets.iter().filter_map(|p| p.strip_suffix(&tail).map(str::to_owned)));
+                }
+            }
+            if prefixes.len() > 1 {
+                return Err(Error::AmbiguousDestination);
+            }
+        }
+        let prefix = match destination.or_else(|| prefixes.first().map(String::as_str)) {
             Some("") => String::new(),
             Some(destination) => {
                 let relative = relative(destination)?;

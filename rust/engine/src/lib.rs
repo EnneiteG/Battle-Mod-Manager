@@ -36,6 +36,8 @@ pub enum Error {
     AmbiguousDestination,
     #[error("Conflicts: uncheck a mod.\n{}", .0.iter().map(ToString::to_string).collect::<Vec<_>>().join("\n"))]
     Conflicts(Vec<Conflict>),
+    #[error("Files changed outside the manager:\n{}", .0.iter().cloned().collect::<Vec<_>>().join("\n"))]
+    ModifiedOnUninstall(std::collections::BTreeSet<String>),
     #[error("{path}: {source}", path = .path.display())]
     Io { path: PathBuf, source: io::Error },
     #[error("{path}: {source}", path = .path.display())]
@@ -71,6 +73,9 @@ impl Error {
                     .join("\n")
             ),
             Self::Invalid(_, french) => french.clone(),
+            Self::ModifiedOnUninstall(paths) => format!(
+                "Fichiers modifiés hors du gestionnaire :\n{}", paths.iter().cloned().collect::<Vec<_>>().join("\n")
+            ),
             Self::Recovery {
                 operation,
                 recovery,

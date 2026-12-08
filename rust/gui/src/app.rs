@@ -8,7 +8,7 @@ use eframe::egui;
 use powerbattle_engine::{Conflict, Preview, PreviewKind, Result, ScanResult};
 use rfd::FileDialog;
 
-use crate::work::{Backend, Job, Outcome, Pending, Text};
+use crate::work::{Backend, Job, Outcome, Pending, SelectionChange, Text};
 
 const SCAN_INTERVAL: Duration = Duration::from_secs(5);
 const TITLE: Text = (
@@ -27,6 +27,7 @@ enum Status {
     Opened,
     Registered(bool),
     Applied { active: usize, files: usize },
+    UninstalledKeepingFiles(usize),
     Removed,
     Watching(PathBuf),
     Scanned(Result<ScanResult>),
@@ -66,17 +67,25 @@ impl Status {
                 format!("{selection} {result}")
             },
             Self::Removed => t(("Mod removed.", "Mod retiré.")).to_owned(),
+            Self::UninstalledKeepingFiles(files) => if french {
+                format!("Désinstallation terminée. Fichiers modifiés par le gestionnaire : {files}.")
+            } else {
+                format!("Uninstall complete. Files changed by the manager: {files}.")
+            },
             Self::Watching(path) => format!(
                 "{} {}",
                 t(("Watching:", "Répertoire suivi :")),
                 path.display()
             ),
             Self::Scanned(Ok(scan)) => {
-                if scan.added.is_empty() && scan.removed.is_empty() && scan.errors.is_empty() {
+                if scan.added.is_empty() && scan.updated.is_empty() && scan.removed.is_empty() && scan.errors.is_empty() {
                     ui.label(t(("The list is up to date.", "La liste est à jour.")));
                 }
                 if !scan.removed.is_empty() {
                     ui.label(format!("{} {}", t(("Removed from the list:", "Retirés de la liste :")), scan.removed.join(", ")));
+                }
+                if !scan.updated.is_empty() {
+                    ui.label(format!("{} {}", t(("Updated mods:", "Mods mis à jour :")), scan.updated.join(", ")));
                 }
                 if !scan.added.is_empty() {
                     ui.label(format!(
@@ -119,6 +128,7 @@ struct Review {
 }
 
 enum Dialog {
+    ModifiedFiles(SelectionChange, BTreeSet<String>),
     Notice(Text, String),
     ChooseSource { update: Option<String> },
     Review(Box<Review>),
@@ -152,6 +162,7 @@ pub struct ModManagerApp {
     status: Status,
     dialog: Option<Dialog>,
     next_scan: Instant,
+    missing_sources: BTreeSet<String>,
 }
 
 impl ModManagerApp {
@@ -166,6 +177,7 @@ impl ModManagerApp {
             status: Status::Welcome,
             dialog: None,
             next_scan: Instant::now(),
+            missing_sources: BTreeSet::new(),
         };
         app.start(ctx, Job::Start);
         app
@@ -206,9 +218,10 @@ impl ModManagerApp {
                     _ => {}
                 }
             }
-            Outcome::Opened(saved) => {
+            Outcome::Opened(saved, scan) => {
                 self.selected.clear();
-                self.status = Status::Opened;
+                self.missing_sources.clear();
+                self.finish_refresh(scan, true);
                 if let Err(error) = saved {
                     self.dialog = Some(Dialog::Notice(
                         (
@@ -243,6 +256,11 @@ impl ModManagerApp {
                 self.selected.remove(&name);
                 self.status = Status::Removed;
             }
+            Outcome::ReviewModified(change, paths) => self.dialog = Some(Dialog::ModifiedFiles(change, paths)),
+            Outcome::UninstalledKeepingFiles(files) => {
+                self.selected.clear();
+                self.status = Status::UninstalledKeepingFiles(files);
+            }
             Outcome::Watching(path) => {
                 self.status = Status::Watching(path);
                 self.start(ctx, Job::Scan);
@@ -255,7 +273,7 @@ impl ModManagerApp {
                     self.status = Status::Scanned(scan);
                 }
             }
-            Outcome::Refreshed(scan) => self.status = Status::Scanned(scan),
+            Outcome::Refreshed(scan) => self.finish_refresh(scan, false),
             Outcome::Language(french) => self.set_language(ctx, french),
             Outcome::Failed(title, error) => {
                 self.dialog = Some(Dialog::Notice(title, error.localized(self.french)));
@@ -288,6 +306,18 @@ impl ModManagerApp {
                 .zip(self.installation.as_ref())
                 .map_or_else(Vec::new, |(manager, installation)| manager.conflicts(&(&installation.active | &self.selected)));
         }
+    }
+
+    fn finish_refresh(&mut self, scan: Result<ScanResult>, opening: bool) {
+        if let Ok(scan) = &scan {
+            self.missing_sources.clone_from(&scan.missing_active);
+            if opening && scan.added.is_empty() && scan.updated.is_empty()
+                && scan.removed.is_empty() && scan.errors.is_empty() {
+                self.status = Status::Opened;
+                return;
+            }
+        }
+        self.status = Status::Scanned(scan);
     }
 
     fn begin_review(
@@ -403,8 +433,8 @@ impl ModManagerApp {
                         action = Some(MainAction::Add);
                     }
                     if ui.button(t(("Refresh list", "Actualiser la liste")))
-                        .on_hover_text(t(("Find new mods and remove missing inactive mods from watched directories.",
-                                          "Détecter les nouveaux mods et retirer les mods inactifs disparus des répertoires suivis.")))
+                        .on_hover_text(t(("Reload mods from watched directories and apply updates to installed mods.",
+                                          "Relire les mods des répertoires suivis et appliquer les mises à jour des mods installés.")))
                         .clicked() {
                         action = Some(MainAction::Refresh);
                     }
@@ -448,6 +478,11 @@ impl ModManagerApp {
                                             egui::Color32::from_rgb(20, 109, 49)
                                         };
                                         ui.colored_label(green, t(("Active in manager", "Actif dans le gestionnaire")));
+                                        if self.missing_sources.contains(name) {
+                                            ui.colored_label(ui.visuals().warn_fg_color, t(("Warning", "Attention")))
+                                                .on_hover_text(t(("The mod folder or ZIP is missing from the watched mod directories. The mod is still installed and can be uninstalled.",
+                                                                  "Le dossier ou le ZIP de ce mod a disparu des répertoires de mods suivis. Le mod est toujours installé et peut être désinstallé.")));
+                                        }
                                     } else {
                                         ui.weak(t(("Inactive in manager", "Inactif dans le gestionnaire")));
                                     }
@@ -540,7 +575,7 @@ impl ModManagerApp {
                     self.start(ctx, Job::Watch(path));
                 }
             }
-            MainAction::SetActive(mods) => self.start(ctx, Job::Apply(mods)),
+            MainAction::SetActive(mods) => self.start(ctx, Job::Change(SelectionChange::Apply(mods), BTreeSet::new())),
             MainAction::Update(name) => self.dialog = Some(Dialog::ChooseSource { update: Some(name) }),
             MainAction::Remove(name) => self.dialog = Some(Dialog::Remove(name)),
         }
@@ -562,6 +597,21 @@ impl ModManagerApp {
         egui::Modal::new(egui::Id::new("manager-dialog")).show(ctx, |ui| {
             ui.set_width((ctx.content_rect().width() - 70.0).clamp(360.0, 670.0));
             match &mut dialog {
+                Dialog::ModifiedFiles(change, paths) => {
+                    ui.heading(t(("Files changed outside the manager", "Fichiers modifiés hors du gestionnaire")));
+                    ui.label(t(("Keep the files below as they are (including missing files) and finish uninstalling? Other mod files will be uninstalled normally.",
+                                "Laisser les fichiers ci-dessous en l’état (y compris les fichiers absents) et terminer la désinstallation ? Les autres fichiers du mod seront désinstallés normalement.")));
+                    egui::ScrollArea::vertical().max_height(240.0).show(ui, |ui| {
+                        for path in paths.iter() { ui.label(path); }
+                    });
+                    ui.horizontal_wrapped(|ui| {
+                        close = ui.button(t(CANCEL)).clicked();
+                        if ui.button(t(("Keep changes and uninstall", "Conserver les modifications et désinstaller"))).clicked() {
+                            job = Some(Job::Change(change.clone(), paths.clone()));
+                            close = true;
+                        }
+                    });
+                }
                 Dialog::Notice(title, message) => {
                     ui.heading(t(*title));
                     egui::ScrollArea::vertical()
@@ -662,7 +712,7 @@ impl ModManagerApp {
                     ui.horizontal(|ui| {
                         close = ui.button(t(CANCEL)).clicked();
                         if ui.button(t(confirm)).clicked() {
-                            job = Some(Job::Remove(name.clone()));
+                            job = Some(Job::Change(SelectionChange::Remove(name.clone()), BTreeSet::new()));
                             close = true;
                         }
                     });

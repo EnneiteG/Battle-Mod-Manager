@@ -173,6 +173,60 @@ fn conflicts_and_external_changes_do_not_touch_files() {
 }
 
 #[test]
+fn confirmed_uninstall_keeps_external_edits_and_releases_the_files() {
+    let library = TestLibrary::new();
+    let mut manager = library.open();
+    put(library.game.join("font"), b"original");
+    put(library.game.join("menu"), b"original menu");
+    manager.add(library.pack("Interface", &[
+        ("font", b"mod font"), ("menu", b"mod menu"), ("extra", b"added"), ("missing", b"mod"),
+    ])).unwrap();
+    manager.apply(["Interface"]).unwrap();
+    put(library.game.join("font"), b"my font");
+    let none = Vec::<String>::new();
+    let Err(Error::ModifiedOnUninstall(first)) = manager.apply(&none) else { panic!("expected confirmation") };
+    assert_eq!(first, ["font".to_string()].into());
+    fs::remove_file(library.game.join("missing")).unwrap();
+    let Err(Error::ModifiedOnUninstall(all)) = manager.apply_preserving(&none, &first) else { panic!("expected new confirmation") };
+    assert_eq!(all, ["font".to_string(), "missing".to_string()].into());
+    assert_eq!(manager.state().active, ["Interface"]);
+    assert_eq!(fs::read(library.game.join("menu")).unwrap(), b"mod menu");
+    assert!(!library.db().join("pending.json").exists());
+    assert_eq!(manager.apply_preserving(&none, &all).unwrap(), 2);
+    drop(manager);
+    let mut manager = library.open();
+    assert!(manager.state().active.is_empty() && manager.state().last.is_empty());
+    assert!(manager.state().mods.contains_key("Interface"));
+    assert_eq!(fs::read(library.game.join("font")).unwrap(), b"my font");
+    assert_eq!(fs::read(library.game.join("menu")).unwrap(), b"original menu");
+    assert!(!library.game.join("missing").exists() && !library.game.join("extra").exists());
+    manager.apply(["Interface"]).unwrap();
+    manager.apply(&none).unwrap();
+    assert_eq!(fs::read(library.game.join("font")).unwrap(), b"my font");
+}
+
+#[test]
+fn confirmation_cannot_skip_a_file_still_owned_by_another_mod() {
+    let library = TestLibrary::new();
+    let mut manager = library.open();
+    for name in ["one", "two"] {
+        manager.add(library.pack(name, &[("font", b"same")])).unwrap();
+    }
+    manager.apply(["one", "two"]).unwrap();
+    put(library.game.join("font"), b"outside");
+    let keep = ["font".to_string()].into();
+    assert!(matches!(manager.remove_preserving("one", &keep), Err(Error::Invalid(..))));
+    assert_eq!(manager.state().active, ["one", "two"]);
+    put(library.game.join("font"), b"same");
+    manager.remove("two").unwrap();
+    put(library.game.join("font"), b"outside");
+    assert!(matches!(manager.remove("one"), Err(Error::ModifiedOnUninstall(_))));
+    manager.remove_preserving("one", &keep).unwrap();
+    assert!(manager.state().mods.is_empty());
+    assert_eq!(fs::read(library.game.join("font")).unwrap(), b"outside");
+}
+
+#[test]
 fn infers_complete_suffix_and_allows_ambiguous_path_to_be_remapped() {
     let library = TestLibrary::new();
     let manager = library.open();
@@ -389,7 +443,9 @@ fn refresh_prunes_only_absent_inactive_mods_and_rediscovers_returning_sources() 
     assert_eq!(scan.errors.len(), 1);
     fs::create_dir(&parent).unwrap();
     assert!(manager.scan_repositories().unwrap().removed.is_empty());
-    assert_eq!(manager.refresh_repositories().unwrap().removed, ["Gone"]);
+    let scan = manager.refresh_repositories().unwrap();
+    assert_eq!(scan.removed, ["Gone"]);
+    assert_eq!(scan.missing_active, ["Active".to_string()].into());
     assert!(manager.state().mods.contains_key("Manual"));
     assert_eq!(manager.state().active, ["Active"]);
     assert_eq!(fs::read(library.game.join("one")).unwrap(), b"a");
@@ -400,6 +456,68 @@ fn refresh_prunes_only_absent_inactive_mods_and_rediscovers_returning_sources() 
     assert_eq!(scan.added, ["Gone"]);
     assert_eq!(scan.removed, ["Active"]);
     assert!(manager.refresh_repositories().unwrap().removed.is_empty());
+}
+
+#[test]
+fn refresh_updates_installed_packs_together_and_reloads_an_inactive_zip() {
+    let library = TestLibrary::new();
+    let mut manager = library.open();
+    let parent = library.tmp.path().join("watched");
+    for name in ["Interface", "Shared"] {
+        put(parent.join(name).join("files/font"), b"old font");
+    }
+    let zip = library.zip("watched/Extra.zip", &[("extra", b"v1")], CompressionMethod::Stored);
+    manager.watch(&parent).unwrap();
+    manager.refresh_repositories().unwrap();
+    manager.apply(["Interface", "Shared"]).unwrap();
+    put(parent.join("Interface/files/font"), b"corrected font");
+    put(parent.join("Shared/files/font"), b"corrected font");
+    library.zip("watched/Extra.zip", &[("new", b"v2")], CompressionMethod::Stored);
+    // Simulate an existing profile without source or destination metadata.
+    drop(manager);
+    let file = library.db().join("state.json");
+    let mut state: serde_json::Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    for spec in state["mods"].as_object_mut().unwrap().values_mut() {
+        spec.as_object_mut().unwrap().remove("import_source");
+        spec.as_object_mut().unwrap().remove("import_destination");
+    }
+    put(file, &serde_json::to_vec(&state).unwrap());
+    let mut manager = library.open();
+    let scan = manager.refresh_repositories().unwrap();
+    assert!(scan.errors.is_empty());
+    assert_eq!(scan.updated, ["Extra", "Interface", "Shared"]);
+    assert_eq!(fs::read(library.game.join("font")).unwrap(), b"corrected font");
+    assert!(!library.game.join("new").exists());
+    assert!(manager.refresh_repositories().unwrap().updated.is_empty());
+    fs::remove_file(zip).unwrap();
+    manager.apply(["Extra"]).unwrap();
+    assert_eq!(fs::read(library.game.join("new")).unwrap(), b"v2");
+    assert!(!library.game.join("extra").exists());
+}
+
+#[test]
+fn refresh_preserves_remapping_and_retries_after_external_edit() {
+    let library = TestLibrary::new();
+    let mut manager = library.open();
+    let parent = library.tmp.path().join("watched");
+    let source = parent.join("Download");
+    put(source.join("files/font"), b"v1");
+    fs::create_dir(library.game.join("custom")).unwrap();
+    let preview = manager.preview(&source, Some("custom")).unwrap();
+    manager.register("Interface", preview.spec, false).unwrap();
+    manager.watch(&parent).unwrap();
+    manager.apply(["Interface"]).unwrap();
+    let installed = library.game.join("custom/font");
+    put(&installed, b"manual");
+    put(source.join("files/font"), b"corrected");
+    let scan = manager.refresh_repositories().unwrap();
+    assert_eq!(scan.errors.len(), 1);
+    assert!(scan.updated.is_empty() && scan.added.is_empty());
+    assert_eq!(fs::read(&installed).unwrap(), b"manual");
+    put(&installed, b"v1");
+    assert_eq!(manager.refresh_repositories().unwrap().updated, ["Interface"]);
+    assert_eq!(fs::read(installed).unwrap(), b"corrected");
+    assert!(!library.game.join("font").exists());
 }
 
 #[test]

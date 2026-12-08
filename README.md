@@ -36,9 +36,17 @@ list without activating them. The **Language** menu switches between English
 and French. The manager remembers the language and last game and stores its mod
 library and backups in `%LOCALAPPDATA%\PowerBattle Mod Manager\`.
 
-**Refresh list** discovers new mods and removes inactive mods whose folder or ZIP
-has disappeared from the watched directories. Active mods stay available for
-uninstall. Entries from inaccessible directories are kept.
+If a file was manually changed or deleted, uninstall lists its path.
+**Keep changes and uninstall** leaves the listed paths untouched, uninstalls
+the other files and marks the mod inactive. **Cancel** leaves it active.
+Files still used by another active mod remain protected.
+
+At startup and on **Refresh list**, the manager reloads folders and ZIPs from
+watched directories. It updates the library files and applies updates to active
+mods in the game. New and inactive mods are not installed. If a source disappears,
+an inactive mod is removed from the list; an active mod can still be uninstalled
+and displays a **Warning** label with a tooltip. Entries from inaccessible
+directories are kept.
 
 ## Switch between versions
 

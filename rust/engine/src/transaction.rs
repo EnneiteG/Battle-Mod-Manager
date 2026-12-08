@@ -159,8 +159,12 @@ impl Manager {
         Ok(())
     }
 
-    pub(crate) fn apply_state(&mut self, mut state: State) -> Result<usize> {
-        let changes = self.plan(&mut state)?;
+    pub(crate) fn apply_state(&mut self, state: State) -> Result<usize> {
+        self.apply_state_preserving(state, &BTreeSet::new())
+    }
+
+    pub(crate) fn apply_state_preserving(&mut self, mut state: State, keep_modified: &BTreeSet<String>) -> Result<usize> {
+        let changes = self.plan(&mut state, keep_modified)?;
         let id = uuid::Uuid::new_v4().simple().to_string();
         state.transaction = Some(id.clone());
         let pending = Pending { id, changes };
@@ -184,7 +188,7 @@ impl Manager {
         self.commit(state)
     }
 
-    fn plan(&self, state: &mut State) -> Result<Changes> {
+    fn plan(&self, state: &mut State, keep_modified: &BTreeSet<String>) -> Result<Changes> {
         let selected: BTreeSet<_> = state.active.iter().cloned().collect();
         let mut full = BTreeMap::new();
         let mut patches = BTreeMap::<&str, Vec<&Patch>>::new();
@@ -214,11 +218,20 @@ impl Manager {
             .collect();
         state.last.clear();
         let mut changes = Changes::new();
+        let uninstalling = selected.len() < self.state.active.len()
+            && selected.iter().all(|name| self.state.active.contains(name));
+        let mut modified = BTreeSet::new();
         for relative in paths {
             let path = self.target(relative)?;
             let now = fs::current(&path)?;
             if let Some(last) = self.state.last.get(relative) {
                 if now.as_ref() != Some(last) {
+                    if uninstalling && !full.contains_key(relative) && !patches.contains_key(relative) {
+                        // No remaining mod owns this path. Leave it out of both
+                        // the write journal and the next managed-file snapshot.
+                        modified.insert(relative.to_owned());
+                        continue;
+                    }
                     return Err(external_change(relative));
                 }
             } else {
@@ -252,6 +265,9 @@ impl Manager {
                 }
                 changes.insert(relative.into(), (now, want));
             }
+        }
+        if !modified.is_subset(keep_modified) {
+            return Err(Error::ModifiedOnUninstall(modified));
         }
         Ok(changes)
     }
