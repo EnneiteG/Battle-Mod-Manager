@@ -19,6 +19,7 @@ pub enum Job {
     Remove(String),
     Watch(PathBuf),
     Scan,
+    Refresh,
     Language(bool),
 }
 
@@ -34,6 +35,7 @@ pub enum Outcome {
     Removed(String),
     Watching(PathBuf),
     Scanned(Result<ScanResult>),
+    Refreshed(Result<ScanResult>),
     Language(bool),
     Failed(Text, Error),
     WorkerStopped,
@@ -119,6 +121,7 @@ impl Backend {
                 .map(|_| Outcome::Watching(path))
                 .unwrap_or_else(failed(("Cannot watch folder", "Répertoire non ajouté"))),
             Job::Scan => Outcome::Scanned(self.installation().scan_repositories()),
+            Job::Refresh => Outcome::Refreshed(self.installation().refresh_repositories()),
             Job::Language(french) => self
                 .profile()
                 .set_language(if french { "fr" } else { "en" })

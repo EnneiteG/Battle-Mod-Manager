@@ -264,10 +264,17 @@ try {
     Confirm-Status $game
     Confirm-Status 'Later'
     Confirm-Status 'Actif dans le gestionnaire'
+    Move-Item -LiteralPath (Join-Path $watch 'Later') -Destination (Join-Path $workspace 'Archived Later')
+    Invoke-Node 'Actualiser la liste'
+    Confirm-Status 'La liste est à jour.'
+    Confirm-Status 'Later'
     Toggle-Node 'Later'
     Invoke-Node 'Désinstaller'
     Confirm-Status 'Sélection appliquée. Mods actifs : 0. Les fichiers du jeu correspondaient déjà à cette sélection ; aucun fichier modifié.'
     Assert-Content (Join-Path $game 'res\watched.bin') 'later'
+    Invoke-Node 'Actualiser la liste'
+    Confirm-Status 'Retirés de la liste : Later'
+    if (Child-ByName $root 'Later') { throw 'Inactive mod with missing source was not removed' }
     Invoke-Node 'Langue'
     Invoke-Node 'English'
     Confirm-Status 'Mods for this installation'

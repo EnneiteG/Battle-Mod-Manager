@@ -72,6 +72,12 @@ impl Status {
                 path.display()
             ),
             Self::Scanned(Ok(scan)) => {
+                if scan.added.is_empty() && scan.removed.is_empty() && scan.errors.is_empty() {
+                    ui.label(t(("The list is up to date.", "La liste est à jour.")));
+                }
+                if !scan.removed.is_empty() {
+                    ui.label(format!("{} {}", t(("Removed from the list:", "Retirés de la liste :")), scan.removed.join(", ")));
+                }
                 if !scan.added.is_empty() {
                     ui.label(format!(
                         "{} {}. {}",
@@ -124,6 +130,7 @@ enum MainAction {
     Game,
     Add,
     Watch,
+    Refresh,
     SetActive(BTreeSet<String>),
     Update(String),
     Remove(String),
@@ -248,6 +255,7 @@ impl ModManagerApp {
                     self.status = Status::Scanned(scan);
                 }
             }
+            Outcome::Refreshed(scan) => self.status = Status::Scanned(scan),
             Outcome::Language(french) => self.set_language(ctx, french),
             Outcome::Failed(title, error) => {
                 self.dialog = Some(Dialog::Notice(title, error.localized(self.french)));
@@ -267,6 +275,9 @@ impl ModManagerApp {
             }
         }
         if let Some(backend) = &self.backend {
+            if let Some(manager) = backend.manager() {
+                self.selected.retain(|name| manager.state().mods.contains_key(name));
+            }
             self.installation = backend.manager().map(|manager| Installation {
                 root: manager.root().to_path_buf(),
                 mods: manager.state().mods.keys().cloned().collect(),
@@ -391,6 +402,12 @@ impl ModManagerApp {
                     if ui.button(t(("Add a mod…", "Ajouter un mod…"))).clicked() {
                         action = Some(MainAction::Add);
                     }
+                    if ui.button(t(("Refresh list", "Actualiser la liste")))
+                        .on_hover_text(t(("Find new mods and remove missing inactive mods from watched directories.",
+                                          "Détecter les nouveaux mods et retirer les mods inactifs disparus des répertoires suivis.")))
+                        .clicked() {
+                        action = Some(MainAction::Refresh);
+                    }
                 });
             });
             ui.add_space(6.0);
@@ -510,6 +527,7 @@ impl ModManagerApp {
                 }
             }
             MainAction::Add => self.dialog = Some(Dialog::ChooseSource { update: None }),
+            MainAction::Refresh => self.start(ctx, Job::Refresh),
             MainAction::Watch => {
                 if let Some(path) = FileDialog::new()
                     .set_parent(frame)

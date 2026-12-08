@@ -41,7 +41,12 @@ choisi et continue à détecter les nouveaux dossiers et ZIP, sans les activer. 
 à l’anglais. La langue, le dernier jeu, la bibliothèque de mods et les
 sauvegardes sont conservés dans `%LOCALAPPDATA%\PowerBattle Mod Manager\`.
 
-## Passer d’une version à l’autre
+**Actualiser la liste** détecte les nouveaux mods et retire les mods inactifs
+dont le dossier ou le ZIP a disparu des répertoires suivis. Un mod actif reste
+dans la liste pour pouvoir être désinstallé. Si un répertoire est inaccessible,
+ses entrées sont conservées.
+
+## Passer d'une version à l'autre
 
 Les exécutables Windows partagent le format de profil existant. Fermez l’un
 avant de lancer l’autre. L’exécutable d’origine, **`PowerBattle-Mod-Manager.exe`**

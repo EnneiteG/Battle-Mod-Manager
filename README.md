@@ -36,6 +36,10 @@ list without activating them. The **Language** menu switches between English
 and French. The manager remembers the language and last game and stores its mod
 library and backups in `%LOCALAPPDATA%\PowerBattle Mod Manager\`.
 
+**Refresh list** discovers new mods and removes inactive mods whose folder or ZIP
+has disappeared from the watched directories. Active mods stay available for
+uninstall. Entries from inaccessible directories are kept.
+
 ## Switch between versions
 
 The Windows builds share the existing profile format. Close one before opening

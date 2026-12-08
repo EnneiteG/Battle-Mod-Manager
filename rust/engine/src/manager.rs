@@ -18,6 +18,7 @@ pub struct Manager {
 #[derive(Debug, Default)]
 pub struct ScanResult {
     pub added: Vec<String>,
+    pub removed: Vec<String>,
     pub errors: Vec<ScanError>,
 }
 
@@ -240,6 +241,14 @@ impl Manager {
     }
 
     pub fn scan_repositories(&mut self) -> Result<ScanResult> {
+        self.scan(false)
+    }
+
+    pub fn refresh_repositories(&mut self) -> Result<ScanResult> {
+        self.scan(true)
+    }
+
+    fn scan(&mut self, refresh: bool) -> Result<ScanResult> {
         let profile = self.profile.clone();
         let _operation = profile.operation();
         self.check_current()?;
@@ -248,11 +257,16 @@ impl Manager {
         let mut result = ScanResult::default();
         let mut changed = false;
         let mut known: BTreeSet<_> = self.state.mods.keys().map(|name| casefold(name)).collect();
+        let mut missing = BTreeSet::new();
+        let mut present = BTreeSet::new();
+        let mut scanned_dirs = BTreeMap::new();
         for (dirname, seen) in &mut repositories {
             let parent = Path::new(dirname);
             let children = match self.repository_children(parent) {
                 Ok(children) => children,
                 Err(error) => {
+                    // This directory may still supply a mod missing from another one.
+                    present.extend(seen.iter().cloned());
                     result.errors.push(ScanError {
                         source: parent.into(),
                         error,
@@ -260,6 +274,14 @@ impl Manager {
                     continue;
                 }
             };
+            if refresh {
+                let entries: BTreeSet<_> = children.iter().filter_map(|path| {
+                    path.file_name()?.to_str().map(casefold)
+                }).collect();
+                missing.extend(seen.iter().filter(|key| !entries.contains(*key)).cloned());
+                present.extend(entries.iter().cloned());
+                scanned_dirs.insert(casefold(dirname), entries);
+            }
             for path in children {
                 match self.discover(&path, seen, &mut known, &mut result.added) {
                     Ok(remembered) => changed |= remembered,
@@ -268,6 +290,41 @@ impl Manager {
                         error,
                     }),
                 }
+            }
+        }
+        if refresh {
+            // A folder and a ZIP can supply the same mod, including across directories.
+            let supplied = |name: &str| present.contains(name) || present.contains(&format!("{name}.zip"));
+            let mut state = self.state.clone();
+            state.mods.retain(|name, spec| {
+                let key = casefold(name);
+                let disappeared = if let Some(source) = &spec.import_source {
+                    let path = Path::new(source);
+                    path.parent().and_then(Path::to_str)
+                        .and_then(|parent| scanned_dirs.get(&casefold(parent)))
+                        .zip(path.file_name().and_then(|name| name.to_str()))
+                        .is_some_and(|(entries, filename)| !entries.contains(&casefold(filename)))
+                } else {
+                    missing.contains(&key) || missing.contains(&format!("{key}.zip"))
+                };
+                if disappeared && !supplied(&key) && !state.active.contains(name) {
+                    result.removed.push(name.clone());
+                    false
+                } else {
+                    true
+                }
+            });
+            if !result.removed.is_empty() {
+                self.commit(state)?;
+            }
+            // Forget a vanished source once the catalogue entry is gone, so a
+            // restored folder/ZIP is discoverable again. Keep active entries tracked.
+            known = self.state.mods.keys().map(|name| casefold(name)).collect();
+            for seen in repositories.values_mut() {
+                let before = seen.len();
+                seen.retain(|key| !missing.contains(key) || present.contains(key)
+                    || known.contains(key) || key.strip_suffix(".zip").is_some_and(|stem| known.contains(stem)));
+                changed |= before != seen.len();
             }
         }
         if changed {

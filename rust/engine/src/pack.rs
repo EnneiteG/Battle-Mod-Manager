@@ -52,19 +52,22 @@ impl Manager {
         if fs::is_link(&meta) || !(meta.is_dir() || meta.is_file()) {
             return Err(fs::unsafe_path(&source));
         }
-        if meta.is_dir() {
-            return self.preview_folder(&source, basename(&source)?, destination);
-        }
-        let name = source
-            .file_stem()
-            .and_then(|stem| stem.to_str())
-            .ok_or_else(|| fs::unsafe_path(&source))?;
-        let tmp = tempfile::tempdir().at(&source)?;
-        let folder = fs::canonical(tmp.path())?.join(relative(name)?);
-        create_dir_all(&folder).at(&folder)?;
-        extract_zip(&source, &folder)?;
-        let payload = unwrap_zip(&folder, name)?;
-        self.preview_folder(&payload, name, destination)
+        let mut preview = if meta.is_dir() {
+            self.preview_folder(&source, basename(&source)?, destination)?
+        } else {
+            let name = source
+                .file_stem()
+                .and_then(|stem| stem.to_str())
+                .ok_or_else(|| fs::unsafe_path(&source))?;
+            let tmp = tempfile::tempdir().at(&source)?;
+            let folder = fs::canonical(tmp.path())?.join(relative(name)?);
+            create_dir_all(&folder).at(&folder)?;
+            extract_zip(&source, &folder)?;
+            let payload = unwrap_zip(&folder, name)?;
+            self.preview_folder(&payload, name, destination)?
+        };
+        preview.spec.import_source = Some(text(&source)?.to_owned());
+        Ok(preview)
     }
 
     fn preview_folder(

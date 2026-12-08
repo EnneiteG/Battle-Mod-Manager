@@ -364,6 +364,65 @@ fn watched_catalog_never_installs_or_readds_removed_mods() {
 }
 
 #[test]
+fn refresh_prunes_only_absent_inactive_mods_and_rediscovers_returning_sources() {
+    let library = TestLibrary::new();
+    let mut manager = library.open();
+    let parent = library.tmp.path().join("watched");
+    for name in ["Active", "Gone", "Manual"] {
+        put(parent.join(name).join("files/one"), b"a");
+    }
+    manager.add(library.pack("Manual", &[("two", b"b")])).unwrap();
+    manager.watch(&parent).unwrap();
+    manager.scan_repositories().unwrap();
+    manager.apply(["Active"]).unwrap();
+    // Older catalogues only know the filenames seen in each watched directory.
+    drop(manager);
+    let file = library.db().join("state.json");
+    let mut state: serde_json::Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    state["mods"]["Gone"].as_object_mut().unwrap().remove("import_source");
+    fs::write(file, serde_json::to_vec(&state).unwrap()).unwrap();
+    let mut manager = library.open();
+    let offline = parent.with_file_name("offline");
+    fs::rename(&parent, &offline).unwrap();
+    let scan = manager.refresh_repositories().unwrap();
+    assert!(scan.removed.is_empty());
+    assert_eq!(scan.errors.len(), 1);
+    fs::create_dir(&parent).unwrap();
+    assert!(manager.scan_repositories().unwrap().removed.is_empty());
+    assert_eq!(manager.refresh_repositories().unwrap().removed, ["Gone"]);
+    assert!(manager.state().mods.contains_key("Manual"));
+    assert_eq!(manager.state().active, ["Active"]);
+    assert_eq!(fs::read(library.game.join("one")).unwrap(), b"a");
+    manager.apply(Vec::<String>::new()).unwrap();
+    assert!(!library.game.join("one").exists());
+    fs::rename(offline.join("Gone"), parent.join("Gone")).unwrap();
+    let scan = manager.refresh_repositories().unwrap();
+    assert_eq!(scan.added, ["Gone"]);
+    assert_eq!(scan.removed, ["Active"]);
+    assert!(manager.refresh_repositories().unwrap().removed.is_empty());
+}
+
+#[test]
+fn refresh_keeps_a_mod_until_its_last_watched_source_disappears() {
+    let library = TestLibrary::new();
+    let mut manager = library.open();
+    let parent = library.tmp.path().join("watched");
+    put(parent.join("Example/files/one"), b"a");
+    let other = library.tmp.path().join("other");
+    fs::create_dir(&other).unwrap();
+    let zip = library.zip("example.ZIP", &[("one", b"a")], CompressionMethod::Stored);
+    fs::rename(zip, other.join("example.ZIP")).unwrap();
+    manager.watch(&parent).unwrap();
+    manager.watch(&other).unwrap();
+    assert_eq!(manager.refresh_repositories().unwrap().added.len(), 1);
+    fs::remove_dir_all(parent.join("Example")).unwrap();
+    assert!(manager.refresh_repositories().unwrap().removed.is_empty());
+    fs::remove_file(other.join("example.ZIP")).unwrap();
+    assert_eq!(manager.refresh_repositories().unwrap().removed.len(), 1);
+    assert!(manager.state().mods.is_empty());
+}
+
+#[test]
 fn profile_keeps_preferences_catalogues_and_exclusive_access() {
     let library = TestLibrary::new();
     let profile = Profile::open(&library.home).unwrap();

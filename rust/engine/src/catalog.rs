@@ -22,6 +22,9 @@ pub struct State {
 pub struct ModSpec {
     pub files: BTreeMap<String, String>,
     pub patches: BTreeMap<String, Patch>,
+    // Older catalogues only recorded filenames in repositories.json.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) import_source: Option<String>,
     #[serde(flatten)]
     extra: BTreeMap<String, Value>,
 }
