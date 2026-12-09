@@ -545,6 +545,8 @@ fn profile_keeps_preferences_catalogues_and_exclusive_access() {
     let library = TestLibrary::new();
     let profile = Profile::open(&library.home).unwrap();
     assert!(matches!(Profile::open(&library.home), Err(Error::Locked)));
+    assert!(profile.preferences().unwrap().ignored_manager_version.is_none());
+    profile.ignore_manager_version("0.2.0".into()).unwrap();
     profile.set_language("fr").unwrap();
     profile.set_last_game(&library.game).unwrap();
     let mut manager = profile.manager(&library.game).unwrap();
@@ -562,6 +564,7 @@ fn profile_keeps_preferences_catalogues_and_exclusive_access() {
     drop((manager, stale, another));
     let profile = Profile::open(&library.home).unwrap();
     assert_eq!(profile.preferences().unwrap().language, "fr");
+    assert_eq!(profile.preferences().unwrap().ignored_manager_version.as_deref(), Some("0.2.0"));
     assert_eq!(
         profile.last_game().unwrap().unwrap(),
         profile.manager(&library.game).unwrap().root()

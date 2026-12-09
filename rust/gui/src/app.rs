@@ -9,6 +9,7 @@ use powerbattle_engine::{Conflict, Preview, PreviewKind, Result, ScanResult};
 use rfd::FileDialog;
 
 use crate::work::{Backend, Job, Outcome, Pending, SelectionChange, Text};
+use crate::updates::{self, Available, Check};
 
 const SCAN_INTERVAL: Duration = Duration::from_secs(5);
 const TITLE: Text = (
@@ -128,6 +129,9 @@ struct Review {
 }
 
 enum Dialog {
+    ManagerUpdate(Available),
+    Downloading,
+    UpdateError(String),
     ModifiedFiles(SelectionChange, BTreeSet<String>),
     Notice(Text, String),
     ChooseSource { update: Option<String> },
@@ -136,6 +140,7 @@ enum Dialog {
 }
 
 enum MainAction {
+    CheckRelease,
     Language(bool),
     Game,
     Add,
@@ -163,6 +168,10 @@ pub struct ModManagerApp {
     dialog: Option<Dialog>,
     next_scan: Instant,
     missing_sources: BTreeSet<String>,
+    check: Option<Check>,
+    manual_check: bool,
+    ignored_version: Option<String>,
+    restarting: bool,
 }
 
 impl ModManagerApp {
@@ -178,6 +187,10 @@ impl ModManagerApp {
             dialog: None,
             next_scan: Instant::now(),
             missing_sources: BTreeSet::new(),
+            check: Some(Check::start(ctx.clone())),
+            manual_check: false,
+            ignored_version: None,
+            restarting: false,
         };
         app.start(ctx, Job::Start);
         app
@@ -202,7 +215,8 @@ impl ModManagerApp {
         self.pending = None;
         self.next_scan = Instant::now() + SCAN_INTERVAL;
         match outcome {
-            Outcome::Started { french, previous } => {
+            Outcome::Started { french, previous, ignored_version } => {
+                self.ignored_version = ignored_version;
                 self.set_language(ctx, french);
                 match previous {
                     Ok(Some(path)) => self.start(ctx, Job::Open(path)),
@@ -275,6 +289,9 @@ impl ModManagerApp {
             }
             Outcome::Refreshed(scan) => self.finish_refresh(scan, false),
             Outcome::Language(french) => self.set_language(ctx, french),
+            Outcome::IgnoredVersion(version) => self.ignored_version = Some(version),
+            Outcome::Restart => self.restarting = true,
+            Outcome::UpdateFailed(message) => self.dialog = Some(Dialog::UpdateError(message)),
             Outcome::Failed(title, error) => {
                 self.dialog = Some(Dialog::Notice(title, error.localized(self.french)));
             }
@@ -367,6 +384,25 @@ impl ModManagerApp {
         self.start(ctx, Job::Preview(source, None));
     }
 
+    fn collect_release(&mut self) {
+        // Do not interrupt a mod operation or overwrite another dialog.
+        if self.pending.is_some() || self.dialog.is_some() { return; }
+        let Some(result) = self.check.as_ref().and_then(Check::take) else { return };
+        self.check = None;
+        match result {
+            Ok(Some(release)) if self.manual_check ||
+                self.ignored_version.as_ref() != Some(&release.version.to_string()) => {
+                self.dialog = Some(Dialog::ManagerUpdate(release));
+            }
+            Ok(None) if self.manual_check => self.dialog = Some(Dialog::Notice(
+                ("Battle Mod Manager", "Battle Mod Manager"),
+                format!("{} (v{}).", tr(self.french, ("You’re up to date", "Votre version est à jour")), updates::VERSION),
+            )),
+            Err(error) if self.manual_check => self.dialog = Some(Dialog::UpdateError(error)),
+            _ => {}
+        }
+    }
+
     fn main_panel(&mut self, ctx: &egui::Context) -> Option<MainAction> {
         let t = |text| tr(self.french, text);
         let manager = self.backend.as_ref().and_then(Backend::manager);
@@ -393,6 +429,15 @@ impl ModManagerApp {
                         }
                     });
                 });
+                let label = if self.manual_check && self.check.is_some() {
+                    ("Checking…", "Vérification…")
+                } else {
+                    ("Check for updates", "Vérifier les mises à jour")
+                };
+                if ui.add_enabled(no_dialog && !(self.manual_check && self.check.is_some()),
+                    egui::Button::new(t(label))).clicked() {
+                    action = Some(MainAction::CheckRelease);
+                }
             });
             ui.add_space(5.0);
             ui.label(installation.map_or_else(
@@ -443,6 +488,11 @@ impl ModManagerApp {
             ui.add_space(6.0);
         });
 
+        egui::TopBottomPanel::bottom("version").show(ctx, |ui| {
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.weak(concat!("v", env!("CARGO_PKG_VERSION")));
+            });
+        });
         // The middle panel owns the remaining space. Render its footer inside it
         // so conflicts and Apply remain reachable even with a long mod list.
         egui::CentralPanel::default().show(ctx, |ui| {
@@ -549,6 +599,10 @@ impl ModManagerApp {
     fn handle(&mut self, ctx: &egui::Context, frame: &eframe::Frame, action: MainAction) {
         let t = |text| tr(self.french, text);
         match action {
+            MainAction::CheckRelease => {
+                self.manual_check = true;
+                self.check.get_or_insert_with(|| Check::start(ctx.clone()));
+            }
             MainAction::Language(french) => self.start(ctx, Job::Language(french)),
             MainAction::Game => {
                 let mut picker = FileDialog::new()
@@ -597,6 +651,37 @@ impl ModManagerApp {
         egui::Modal::new(egui::Id::new("manager-dialog")).show(ctx, |ui| {
             ui.set_width((ctx.content_rect().width() - 70.0).clamp(360.0, 670.0));
             match &mut dialog {
+                Dialog::ManagerUpdate(release) => {
+                    ui.heading(t(("Battle Mod Manager update", "Mise à jour de Battle Mod Manager")));
+                    ui.label(format!("{}: v{}   ·   {}: v{}", t(("Installed", "Version installée")), updates::VERSION,
+                        t(("Available", "Version disponible")), release.version));
+                    ui.horizontal_wrapped(|ui| {
+                        let ready = self.backend.as_ref().is_some_and(Backend::is_ready);
+                        if let Some(asset) = &release.asset
+                            && ui.add_enabled(ready, egui::Button::new(t(("Update and restart", "Mettre à jour et redémarrer")))).clicked() {
+                            job = Some(Job::InstallManager(asset.clone(), french));
+                        }
+                        ui.hyperlink_to(t(("View release on GitHub", "Voir la version sur GitHub")), updates::RELEASES);
+                        close = ui.button(t(("Remind me later", "Rappeler plus tard"))).clicked();
+                        if ui.add_enabled(ready,
+                            egui::Button::new(t(("Skip this version", "Ignorer cette version")))).clicked() {
+                            job = Some(Job::IgnoreVersion(release.version.to_string()));
+                            close = true;
+                        }
+                    });
+                }
+                Dialog::Downloading => {
+                    ui.heading(t(("Updating Battle Mod Manager", "Mise à jour de Battle Mod Manager")));
+                    ui.spinner();
+                    ui.label(t(("Downloading and verifying the update before restart…",
+                                "Téléchargement et vérification avant le redémarrage…")));
+                }
+                Dialog::UpdateError(error) => {
+                    ui.heading(t(("Manager update unavailable", "Mise à jour du gestionnaire indisponible")));
+                    ui.label(error.as_str());
+                    ui.hyperlink_to(t(("Open GitHub releases", "Voir les versions sur GitHub")), updates::RELEASES);
+                    close = ui.button(t(("Close", "Fermer"))).clicked();
+                }
                 Dialog::ModifiedFiles(change, paths) => {
                     ui.heading(t(("Files changed outside the manager", "Fichiers modifiés hors du gestionnaire")));
                     ui.label(t(("Keep the files below as they are (including missing files) and finish uninstalling? Other mod files will be uninstalled normally.",
@@ -760,6 +845,9 @@ impl ModManagerApp {
             self.begin_review(ctx, frame, zip, update);
         }
         if let Some(job) = job {
+            if matches!(job, Job::InstallManager(..)) {
+                self.dialog = Some(Dialog::Downloading);
+            }
             self.start(ctx, job);
         }
     }
@@ -768,6 +856,11 @@ impl ModManagerApp {
 impl eframe::App for ModManagerApp {
     fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         self.collect(ctx);
+        if self.restarting {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            return;
+        }
+        self.collect_release();
         if self.pending.is_some() && ctx.input(|input| input.viewport().close_requested()) {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
         }

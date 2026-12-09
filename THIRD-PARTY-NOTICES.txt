@@ -97,6 +97,7 @@ rawzip-0.5.3: MIT
 rfd-0.15.4: MIT
 same-file-1.0.6: Unlicense/MIT
 scopeguard-1.2.0: MIT OR Apache-2.0
+semver-1.0.28: MIT OR Apache-2.0
 serde-1.0.229: MIT OR Apache-2.0
 serde_core-1.0.229: MIT OR Apache-2.0
 serde_derive-1.0.229: (proc-macro) MIT OR Apache-2.0
@@ -467,6 +468,7 @@ pin-project-lite-0.2.19/LICENSE-MIT
 adler2-2.0.1/LICENSE-MIT
 displaydoc-0.2.7/LICENSE-MIT
 glow-0.16.0/LICENSE-MIT
+semver-1.0.28/LICENSE-MIT
 serde-1.0.229/LICENSE-MIT
 serde_core-1.0.229/LICENSE-MIT
 serde_derive-1.0.229/LICENSE-MIT
@@ -887,6 +889,7 @@ unicode-ident-1.0.27/LICENSE-APACHE
 quote-1.0.47/LICENSE-APACHE
 syn-3.0.10/LICENSE-APACHE
 syn-2.0.119/LICENSE-APACHE
+semver-1.0.28/LICENSE-APACHE
 serde-1.0.229/LICENSE-APACHE
 serde_core-1.0.229/LICENSE-APACHE
 serde_derive-1.0.229/LICENSE-APACHE

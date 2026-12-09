@@ -55,6 +55,21 @@ retiré de la liste ; un mod actif reste désinstallable et porte la mention
 **Attention**. Survolez-la pour afficher l’explication. Si le répertoire suivi
 lui-même est inaccessible, ses entrées sont conservées.
 
+## Mettre à jour le gestionnaire
+
+La version installée apparaît en bas à droite. Au lancement, le gestionnaire
+vérifie en arrière-plan la dernière version stable publiée sur GitHub. Le bouton
+**Vérifier les mises à jour**, à côté de **Langue**, permet de relancer la
+vérification, même pour une version précédemment ignorée.
+
+Si une version plus récente est disponible, choisissez **Mettre à jour et
+redémarrer**, **Rappeler plus tard** (au prochain lancement) ou **Ignorer cette
+version**. Après confirmation, le gestionnaire vérifie l’empreinte SHA-256 du
+téléchargement, remplace son exécutable au même emplacement et redémarre.
+Aucun installateur n’est nécessaire. Si le dossier n’est pas accessible en
+écriture, ouvrez la page de la version et remplacez l’exécutable manuellement,
+gestionnaire fermé. Le profil et les mods sont conservés.
+
 ## Passer d'une version à l'autre
 
 Les exécutables Windows partagent le format de profil existant. Fermez l’un

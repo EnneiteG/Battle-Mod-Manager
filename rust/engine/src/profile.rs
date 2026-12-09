@@ -11,6 +11,8 @@ use std::sync::{Arc, Mutex, MutexGuard};
 #[serde(default)]
 pub struct Preferences {
     pub language: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ignored_manager_version: Option<String>,
     #[serde(flatten)]
     extra: BTreeMap<String, Value>,
 }
@@ -19,6 +21,7 @@ impl Default for Preferences {
     fn default() -> Self {
         Self {
             language: "en".into(),
+            ignored_manager_version: None,
             extra: BTreeMap::new(),
         }
     }
@@ -84,6 +87,13 @@ impl Profile {
         let _operation = self.operation();
         let mut preferences = self.preferences()?;
         preferences.language = if language == "fr" { "fr" } else { "en" }.into();
+        fs::save(&self.path("preferences.json")?, &preferences)
+    }
+
+    pub fn ignore_manager_version(&self, version: String) -> Result<()> {
+        let _operation = self.operation();
+        let mut preferences = self.preferences()?;
+        preferences.ignored_manager_version = Some(version);
         fs::save(&self.path("preferences.json")?, &preferences)
     }
 

@@ -26,11 +26,14 @@ pub enum Job {
     Scan,
     Refresh,
     Language(bool),
+    IgnoreVersion(String),
+    InstallManager(crate::updates::Asset, bool),
 }
 
 pub enum Outcome {
     Started {
         french: bool,
+        ignored_version: Option<String>,
         previous: Result<Option<PathBuf>>,
     },
     Opened(Result<()>, Result<ScanResult>),
@@ -44,6 +47,9 @@ pub enum Outcome {
     Scanned(Result<ScanResult>),
     Refreshed(Result<ScanResult>),
     Language(bool),
+    IgnoredVersion(String),
+    Restart,
+    UpdateFailed(String),
     Failed(Text, Error),
     WorkerStopped,
 }
@@ -80,12 +86,13 @@ impl Backend {
         match job {
             Job::Start => {
                 let result = Profile::open_default().and_then(|profile| {
-                    let french = profile.preferences()?.language == "fr";
+                    let prefs = profile.preferences()?;
+                    let french = prefs.language == "fr";
                     let previous = profile
                         .last_game()
                         .map(|path| path.filter(|path| path.is_dir()));
                     self.profile = Some(profile);
-                    Ok(Outcome::Started { french, previous })
+                    Ok(Outcome::Started { french, ignored_version: prefs.ignored_manager_version, previous })
                 });
                 result.unwrap_or_else(failed((
                     "Cannot open the profile",
@@ -135,6 +142,13 @@ impl Backend {
                 .unwrap_or_else(failed(("Cannot watch folder", "Répertoire non ajouté"))),
             Job::Scan => Outcome::Scanned(self.installation().scan_repositories()),
             Job::Refresh => Outcome::Refreshed(self.installation().refresh_repositories()),
+            Job::IgnoreVersion(version) => self.profile().ignore_manager_version(version.clone())
+                .map(|_| Outcome::IgnoredVersion(version))
+                .unwrap_or_else(failed(("Cannot save preference", "Impossible d’enregistrer la préférence"))),
+            Job::InstallManager(asset, french) => match crate::updates::prepare_restart(&asset, french) {
+                Ok(()) => Outcome::Restart,
+                Err(error) => Outcome::UpdateFailed(error.to_string()),
+            },
             Job::Language(french) => self
                 .profile()
                 .set_language(if french { "fr" } else { "en" })

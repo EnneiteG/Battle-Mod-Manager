@@ -48,6 +48,20 @@ an inactive mod is removed from the list; an active mod can still be uninstalled
 and displays a **Warning** label with a tooltip. Entries from inaccessible
 directories are kept.
 
+## Update the manager
+
+The installed version is shown in the bottom-right corner. On startup the
+manager checks GitHub for a newer stable release in the background. Click
+**Check for updates** next to **Language** to check manually, including for
+a version you previously skipped.
+
+When an update is available, choose **Update and restart**, **Remind me later**
+(next launch), or **Skip this version**. After confirmation, the manager
+verifies the download’s SHA-256 digest, replaces the portable executable in
+place, and restarts. No installer is needed. If the folder isn’t writable,
+open the release page and replace the executable manually with the manager
+closed. Your profile and mods are preserved.
+
 ## Switch between versions
 
 The Windows builds share the existing profile format. Close one before opening
