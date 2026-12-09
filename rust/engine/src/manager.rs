@@ -24,6 +24,9 @@ enum ModSource<'a> {
 
 impl RepositoryInventory {
     fn source(&self, name: &str, spec: &ModSpec) -> ModSource<'_> {
+        if spec.github_revision().is_some() {
+            return ModSource::UntrackedOrOffline;
+        }
         let key = casefold(name);
         let zip = format!("{key}.zip");
         if let Some(original) = &spec.import_source {
@@ -225,6 +228,31 @@ impl Manager {
             self.commit(state)?;
         }
         Ok(())
+    }
+
+    /// Register the preview and activate it in a single recoverable installation.
+    pub fn install_github_mod(&mut self, name: &str, mut spec: ModSpec, tree: &str) -> Result<usize> {
+        let profile = self.profile.clone();
+        let _operation = profile.operation();
+        self.check_current()?;
+        if tree.len() != 40 || !tree.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err(invalid("Invalid Git revision.", "Révision Git invalide."));
+        }
+        for (existing, old) in &self.state.mods {
+            if casefold(existing) == casefold(name) && (existing != name || old.github_revision().is_none()) {
+                return Err(invalid("A local mod already uses this name.", "Un mod local porte déjà ce nom."));
+            }
+        }
+        spec.import_source = None;
+        spec.import_destination = None;
+        spec.github_tree = Some(tree.to_owned());
+        let mut state = self.state.clone();
+        state.mods.insert(name.to_owned(), spec);
+        if !state.active.iter().any(|n| n == name) {
+            state.active.push(name.to_owned());
+            state.active.sort();
+        }
+        self.apply_state(state)
     }
 
     pub fn conflicts<T: AsRef<str>>(

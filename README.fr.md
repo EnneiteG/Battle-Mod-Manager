@@ -55,6 +55,14 @@ retiré de la liste ; un mod actif reste désinstallable et porte la mention
 **Attention**. Survolez-la pour afficher l’explication. Si le répertoire suivi
 lui-même est inaccessible, ses entrées sont conservées.
 
+## Installer depuis le catalogue GitHub
+
+1. Choisissez le dossier du jeu puis cliquez sur **Catalogue GitHub…**. Le gestionnaire lit les packs de la branche `main` du [dépôt des mods](https://github.com/EnneiteG/Jedi-Power-Battles-Mods). Git et GitHub CLI ne sont pas nécessaires.
+2. Cliquez sur **Télécharger et vérifier** pour le mod souhaité. Vérifiez la liste des fichiers à ajouter, remplacer ou patcher, fermez le jeu puis cliquez sur **Installer**. Le téléchargement seul ne modifie pas le jeu.
+3. Le mod apparaît dans la liste habituelle. Vous pouvez le désinstaller hors ligne ou rouvrir le catalogue pour vérifier si son contenu a changé. Un mod de même nom importé localement n’est pas écrasé par le catalogue.
+
+Un catalogue public est accessible sans compte. Pour un dépôt privé, il faut déjà y avoir accès : ouvrez **Accès au dépôt privé**, saisissez un jeton GitHub personnel à granularité fine autorisé pour ce seul dépôt avec **Contents: Read-only**, puis cliquez sur **Actualiser le catalogue**. Le jeton reste en mémoire pendant la session et n’est pas enregistré dans le profil.
+
 ## Mettre à jour le gestionnaire
 
 La version installée apparaît en bas à droite. Au lancement, le gestionnaire

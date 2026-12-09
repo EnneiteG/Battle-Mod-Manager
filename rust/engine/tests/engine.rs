@@ -89,6 +89,38 @@ fn persists_files_beyond_win32_max_path() {
 }
 
 #[test]
+fn github_update_is_atomic_and_does_not_take_over_local_imports() {
+    let library = TestLibrary::new();
+    let mut manager = library.open();
+    let file = library.game.join("res/sample");
+    put(&file, b"original");
+    let one = library.pack("download1", &[("res/sample", b"v1")]);
+    let two = library.pack("download2", &[("res/sample", b"v2")]);
+    let v1 = manager.preview(one, None).unwrap().spec;
+    let v2 = manager.preview(two, None).unwrap().spec;
+    let first = "a".repeat(40);
+    let second = "b".repeat(40);
+    manager.register("Manual", v1.clone(), false).unwrap();
+    assert!(manager.install_github_mod("manual", v2.clone(), &second).is_err());
+    manager.install_github_mod("Online", v1, &first).unwrap();
+    put(&file, b"user edit");
+    assert!(manager.install_github_mod("Online", v2.clone(), &second).is_err());
+    assert_eq!(manager.state().mods["Online"].github_revision(), Some(first.as_str()));
+    assert_eq!(fs::read(&file).unwrap(), b"user edit");
+    put(&file, b"v1");
+    manager.install_github_mod("Online", v2, &second).unwrap();
+    drop(manager);
+    let mut manager = library.open();
+    let watched = library.pack("watched/Online", &[("res/sample", b"other")]);
+    manager.watch(watched.parent().unwrap()).unwrap();
+    manager.refresh_repositories().unwrap();
+    assert_eq!(fs::read(&file).unwrap(), b"v2");
+    assert_eq!(manager.state().mods["Online"].github_revision(), Some(second.as_str()));
+    manager.remove("Online").unwrap();
+    assert_eq!(fs::read(&file).unwrap(), b"original");
+}
+
+#[test]
 fn zip_preview_update_inactive_then_active_and_restore() {
     let library = TestLibrary::new();
     let mut manager = library.open();

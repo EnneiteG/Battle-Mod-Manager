@@ -17,6 +17,9 @@ pub enum SelectionChange {
 }
 
 pub enum Job {
+    BrowseGithub(String),
+    DownloadGithub(crate::online::Pack, String, crate::online::Progress, egui::Context),
+    InstallGithub(String, ModSpec, String),
     Start,
     Open(PathBuf),
     Preview(PathBuf, Option<String>),
@@ -31,6 +34,8 @@ pub enum Job {
 }
 
 pub enum Outcome {
+    GithubList(std::result::Result<Vec<crate::online::Pack>, String>),
+    GithubPreview(String, std::result::Result<Preview, String>),
     Started {
         french: bool,
         ignored_version: Option<String>,
@@ -84,6 +89,14 @@ impl Backend {
     fn run(&mut self, job: Job) -> Outcome {
         let failed = |title| move |error| Outcome::Failed(title, error);
         match job {
+            Job::BrowseGithub(token) => Outcome::GithubList(crate::online::list(&token).map_err(|e| e.to_string())),
+            Job::DownloadGithub(pack, token, progress, ctx) => {
+                let result = pack.preview(self.installation(), &token, &progress, &ctx);
+                Outcome::GithubPreview(pack.revision, result.map_err(|e| e.to_string()))
+            }
+            Job::InstallGithub(name, spec, revision) => self.installation().install_github_mod(&name, spec, &revision)
+                .map(Outcome::Applied)
+                .unwrap_or_else(failed(("Cannot install catalog mod", "Installation du mod du catalogue impossible"))),
             Job::Start => {
                 let result = Profile::open_default().and_then(|profile| {
                     let prefs = profile.preferences()?;

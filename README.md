@@ -48,6 +48,14 @@ an inactive mod is removed from the list; an active mod can still be uninstalled
 and displays a **Warning** label with a tooltip. Entries from inaccessible
 directories are kept.
 
+## Install from the GitHub catalog
+
+1. Choose the game folder, then click **Browse GitHub mods…**. The manager lists packs from the `main` branch of the [mod repository](https://github.com/EnneiteG/Jedi-Power-Battles-Mods). Git and GitHub CLI are not required.
+2. Click **Download and preview** next to a mod. Review the files to add, replace or patch, close the game, and click **Install**. Downloading alone does not change the game.
+3. Use the main list to uninstall the mod even when offline. Reopen the catalog to check for changed packs. A local import with the same name will not be overwritten.
+
+Public catalogs require no account. For a private repository you already have access to, open **Private repository access**, enter a personal fine-grained GitHub token restricted to that repository with **Contents: Read-only**, and click **Refresh catalog**. The token stays in memory for the session and is not saved in your profile.
+
 ## Update the manager
 
 The installed version is shown in the bottom-right corner. On startup the

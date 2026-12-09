@@ -1,5 +1,6 @@
 use std::{
     env, fs, io,
+    io::Write,
     path::{Path, PathBuf},
     process::{Command, Stdio},
     sync::mpsc::{self, Receiver},
@@ -76,13 +77,24 @@ fn system_command(relative: &str) -> Result<Command> {
 
 // Use Windows' HTTPS client and certificate store; no extra DLLs to distribute.
 fn fetch(url: &str, max_bytes: u64, seconds: u32, file: Option<&Path>) -> Result<Vec<u8>> {
+    https_get(url, max_bytes, seconds, file, None, "")
+}
+
+pub(crate) fn https_get(
+    url: &str,
+    max_bytes: u64,
+    seconds: u32,
+    file: Option<&Path>,
+    accept: Option<&str>,
+    token: &str,
+) -> Result<Vec<u8>> {
     let mut curl = system_command("curl.exe")?;
     curl.args([
         "--disable",
+        "--globoff",
         "--fail",
         "--silent",
         "--show-error",
-        "--location",
         "--proto",
         "=https",
         "--proto-redir",
@@ -96,10 +108,35 @@ fn fetch(url: &str, max_bytes: u64, seconds: u32, file: Option<&Path>) -> Result
         "--user-agent",
         concat!("Battle-Mod-Manager/", env!("CARGO_PKG_VERSION")),
     ]);
+    if let Some(accept) = accept {
+        curl.arg("--header").arg(format!("Accept: {accept}"));
+    }
+    if token.is_empty() {
+        curl.arg("--location");
+    } else {
+        // Never put credentials in the process command line, or forward them on redirects.
+        if !url.starts_with("https://api.github.com/repos/EnneiteG/Jedi-Power-Battles-Mods/")
+            || token.len() > 512
+            || !token
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'_')
+        {
+            return Err("Invalid GitHub credential / Identifiant GitHub invalide".into());
+        }
+        curl.args(["--header", "@-"]).stdin(Stdio::piped());
+    }
     if let Some(path) = file {
         curl.arg("--output").arg(path);
     }
-    let result = curl.arg(url).output()?;
+    let mut child = curl
+        .arg(url)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    if let Some(mut stdin) = child.stdin.take() {
+        writeln!(stdin, "Authorization: Bearer {token}")?;
+    }
+    let result = child.wait_with_output()?;
     if !result.status.success() {
         return Err(String::from_utf8_lossy(&result.stderr)
             .trim()

@@ -10,6 +10,7 @@ use rfd::FileDialog;
 
 use crate::work::{Backend, Job, Outcome, Pending, SelectionChange, Text};
 use crate::updates::{self, Available, Check};
+use crate::online::{Pack, Progress};
 
 const SCAN_INTERVAL: Duration = Duration::from_secs(5);
 const TITLE: Text = (
@@ -129,6 +130,9 @@ struct Review {
 }
 
 enum Dialog {
+    Catalog,
+    FetchPack(String, usize, Progress),
+    CatalogPreview(String, Box<Preview>),
     ManagerUpdate(Available),
     Downloading,
     UpdateError(String),
@@ -140,6 +144,7 @@ enum Dialog {
 }
 
 enum MainAction {
+    Catalog,
     CheckRelease,
     Language(bool),
     Game,
@@ -172,6 +177,9 @@ pub struct ModManagerApp {
     manual_check: bool,
     ignored_version: Option<String>,
     restarting: bool,
+    catalog: Option<Vec<Pack>>,
+    catalog_error: Option<String>,
+    catalog_token: String,
 }
 
 impl ModManagerApp {
@@ -191,6 +199,9 @@ impl ModManagerApp {
             manual_check: false,
             ignored_version: None,
             restarting: false,
+            catalog: None,
+            catalog_error: None,
+            catalog_token: String::new(),
         };
         app.start(ctx, Job::Start);
         app
@@ -215,6 +226,18 @@ impl ModManagerApp {
         self.pending = None;
         self.next_scan = Instant::now() + SCAN_INTERVAL;
         match outcome {
+            Outcome::GithubList(result) => match result {
+                Ok(packs) => { self.catalog = Some(packs); self.catalog_error = None; }
+                Err(error) => { self.catalog_error = Some(error); }
+            },
+            Outcome::GithubPreview(revision, result) => {
+                let cancelled = matches!(&self.dialog, Some(Dialog::FetchPack(_, _, p)) if p.cancelled());
+                self.dialog = Some(match result {
+                    Ok(preview) if !cancelled => Dialog::CatalogPreview(revision, Box::new(preview)),
+                    Err(error) if !cancelled => { self.catalog_error = Some(error); Dialog::Catalog }
+                    _ => Dialog::Catalog,
+                });
+            }
             Outcome::Started { french, previous, ignored_version } => {
                 self.ignored_version = ignored_version;
                 self.set_language(ctx, french);
@@ -460,6 +483,9 @@ impl ModManagerApp {
                 {
                     action = Some(MainAction::Game);
                 }
+                if ui.add_enabled(ready, egui::Button::new(t(("Browse GitHub mods…", "Catalogue GitHub…")))).clicked() {
+                    action = Some(MainAction::Catalog);
+                }
                 ui.add_enabled_ui(can_manage_mods, |ui| {
                     if ui
                         .button(t((
@@ -599,6 +625,11 @@ impl ModManagerApp {
     fn handle(&mut self, ctx: &egui::Context, frame: &eframe::Frame, action: MainAction) {
         let t = |text| tr(self.french, text);
         match action {
+            MainAction::Catalog => {
+                self.dialog = Some(Dialog::Catalog);
+                self.catalog_error = None;
+                self.start(ctx, Job::BrowseGithub(self.catalog_token.trim().into()));
+            }
             MainAction::CheckRelease => {
                 self.manual_check = true;
                 self.check.get_or_insert_with(|| Check::start(ctx.clone()));
@@ -647,10 +678,95 @@ impl ModManagerApp {
         let mut choose_source = None;
         let mut pick_target = false;
         let mut job = None;
+        let mut next_dialog = None;
 
         egui::Modal::new(egui::Id::new("manager-dialog")).show(ctx, |ui| {
             ui.set_width((ctx.content_rect().width() - 70.0).clamp(360.0, 670.0));
             match &mut dialog {
+                Dialog::Catalog => {
+                    ui.heading(t(("GitHub mod catalog", "Catalogue de mods GitHub")));
+                    ui.hyperlink_to("EnneiteG / Jedi-Power-Battles-Mods", "https://github.com/EnneiteG/Jedi-Power-Battles-Mods");
+                    if let Some(error) = &self.catalog_error {
+                        ui.colored_label(ui.visuals().error_fg_color, error);
+                    }
+                    ui.collapsing(t(("Private repository access", "Accès au dépôt privé")), |ui| {
+                        ui.label(t(("For private access, use a fine-grained GitHub token with read-only Contents access to this repository. It stays in memory for this session.",
+                                    "Pour un dépôt privé, utilisez un jeton GitHub à granularité fine avec accès Contenus en lecture seule à ce dépôt. Il reste en mémoire pour cette session.")));
+                        ui.add_enabled(!busy, egui::TextEdit::singleline(&mut self.catalog_token).password(true)
+                            .hint_text(t(("Read-only token", "Jeton en lecture seule"))));
+                    });
+                    if !busy && self.catalog_error.is_some() {
+                        ui.label(t(("If GitHub returns 404, check your repository access. For 403/429, check permissions or try again later.",
+                                    "Erreur 404 : vérifiez votre accès au dépôt. Pour 403/429, vérifiez les permissions ou réessayez plus tard.")));
+                    }
+                    if manager.is_none() && !busy {
+                        ui.label(t(("Choose a game folder in the main window to install mods.", "Choisissez un dossier de jeu dans la fenêtre principale pour installer des mods.")));
+                    }
+                    if busy {
+                        ui.spinner();
+                    } else if let Some(packs) = &self.catalog {
+                        if packs.is_empty() { ui.label(t(("No mod packs found.", "Aucun pack trouvé."))); }
+                        egui::ScrollArea::vertical().max_height(ctx.content_rect().height() * 0.45).show(ui, |ui| {
+                            for pack in packs {
+                                ui.push_id(&pack.name, |ui| ui.horizontal_wrapped(|ui| {
+                                    ui.label(&pack.name);
+                                    ui.weak(format!("{:.1} MiB", pack.size as f64 / 1048576.0));
+                                    let existing = manager.and_then(|m| m.state().mods.get(&pack.name));
+                                    let active = manager.is_some_and(|m| m.state().active.contains(&pack.name));
+                                    match existing {
+                                        Some(spec) if spec.github_revision().is_none() => {
+                                            ui.weak(t(("Already in local library", "Déjà dans la bibliothèque locale")));
+                                        }
+                                        Some(spec) if active && spec.github_revision() == Some(&pack.revision) => {
+                                            ui.weak(t(("Installed", "Installé")));
+                                        }
+                                        _ => {
+                                            let label = if existing.is_some_and(|s| s.github_revision() != Some(&pack.revision)) {
+                                                ("Preview update", "Voir la mise à jour")
+                                            } else {
+                                                ("Download and preview", "Télécharger et vérifier")
+                                            };
+                                            if ui.add_enabled(manager.is_some(), egui::Button::new(t(label))).clicked() {
+                                                let progress = Progress::default();
+                                                next_dialog = Some(Dialog::FetchPack(pack.name.clone(), pack.count(), progress.clone()));
+                                                self.catalog_error = None;
+                                                job = Some(Job::DownloadGithub(pack.clone(), self.catalog_token.trim().into(), progress, ctx.clone()));
+                                            }
+                                        }
+                                    }
+                                }));
+                            }
+                        });
+                    }
+                    ui.horizontal(|ui| {
+                        if ui.add_enabled(!busy, egui::Button::new(t(("Refresh catalog", "Actualiser le catalogue")))).clicked() {
+                            self.catalog_error = None;
+                            job = Some(Job::BrowseGithub(self.catalog_token.trim().into()));
+                        }
+                        close = ui.add_enabled(!busy, egui::Button::new(t(("Close", "Fermer")))).clicked();
+                    });
+                }
+                Dialog::FetchPack(name, count, progress) => {
+                    ui.heading(name.as_str());
+                    ui.label(t(("Downloading and verifying files…", "Téléchargement et vérification des fichiers…")));
+                    let done = progress.done();
+                    ui.add(egui::ProgressBar::new(done as f32 / *count as f32).text(format!("{done} / {count}")));
+                    if ui.add_enabled(!progress.cancelled(), egui::Button::new(t(CANCEL))).clicked() { progress.cancel(); }
+                }
+                Dialog::CatalogPreview(tree, preview) => {
+                    ui.heading(&preview.name);
+                    if let Some(manager) = manager {
+                        show_preview(ui, french, manager.root(), preview, manager.state().mods.get(&preview.name));
+                        ui.label(t(("Close the game before installing.", "Fermez le jeu avant l’installation.")));
+                        ui.horizontal(|ui| {
+                            if ui.button(t(CANCEL)).clicked() { next_dialog = Some(Dialog::Catalog); }
+                            if ui.button(t(("Install", "Installer"))).clicked() {
+                                job = Some(Job::InstallGithub(preview.name.clone(), preview.spec.clone(), tree.clone()));
+                                close = true;
+                            }
+                        });
+                    }
+                }
                 Dialog::ManagerUpdate(release) => {
                     ui.heading(t(("Battle Mod Manager update", "Mise à jour de Battle Mod Manager")));
                     ui.label(format!("{}: v{}   ·   {}: v{}", t(("Installed", "Version installée")), updates::VERSION,
@@ -838,7 +954,9 @@ impl ModManagerApp {
                 }
             }
         }
-        if !close {
+        if next_dialog.is_some() {
+            self.dialog = next_dialog;
+        } else if !close {
             self.dialog = Some(dialog);
         }
         if let Some((zip, update)) = choose_source {

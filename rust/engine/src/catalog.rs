@@ -27,11 +27,17 @@ pub struct ModSpec {
     pub(crate) import_source: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) import_destination: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) github_tree: Option<String>,
     #[serde(flatten)]
     extra: BTreeMap<String, Value>,
 }
 
 impl ModSpec {
+    pub fn github_revision(&self) -> Option<&str> {
+        self.github_tree.as_deref()
+    }
+
     pub fn targets(&self) -> impl Iterator<Item = &str> {
         self.files
             .keys()
