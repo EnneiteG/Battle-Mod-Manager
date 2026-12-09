@@ -8,8 +8,11 @@ use eframe::egui;
 use std::process::ExitCode;
 
 fn main() -> ExitCode {
+    let icon = eframe::icon_data::from_png_bytes(include_bytes!("../assets/workshop-droid.png"))
+        .expect("valid embedded workshop droid icon");
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
+            .with_icon(icon)
             .with_inner_size([850.0, 620.0])
             .with_min_inner_size([580.0, 455.0]),
         ..Default::default()
