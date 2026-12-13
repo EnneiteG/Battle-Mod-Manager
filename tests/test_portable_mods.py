@@ -1,4 +1,5 @@
 import sys
+import json
 import tempfile
 import unittest
 import zipfile
@@ -33,6 +34,21 @@ class PortableTests(unittest.TestCase):
         (self.game/'asset').write_bytes(b'edit')
         with self.assertRaises(ValueError):self.manager.apply([])
         self.assertEqual((self.game/'asset').read_bytes(),b'edit')
+
+    def test_paired_patch_and_independent_removal(self):
+        target = self.game / 'asset'
+        target.write_bytes(b'AB')
+        def patch_for(result):
+            return {'base_sha256': mods.digest(b'AB'), 'result_sha256': mods.digest(result),
+                    'writes': [[0, result.hex()]]}
+        first, second = patch_for(b'XB'), patch_for(b'YZ')
+        first['paired'] = {second['result_sha256']: patch_for(b'XZ')}
+        for name, patch_spec in [('one', first), ('two', second)]:
+            manifest = {'format': 1, 'targets': {'asset': patch_spec}}
+            self.pack(name, {'powerbattle-patch.json': json.dumps(manifest).encode()})
+        for names, result in [(['two'], b'YZ'), (['two','one'], b'XZ'), (['one'], b'XB'), ([], b'AB')]:
+            self.manager.apply(names)
+            self.assertEqual(target.read_bytes(), result)
 
     def test_rollback_and_reopen(self):
         (self.game/'old').write_bytes(b'personal')

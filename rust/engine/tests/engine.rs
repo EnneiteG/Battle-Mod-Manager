@@ -205,6 +205,39 @@ fn conflicts_and_external_changes_do_not_touch_files() {
 }
 
 #[test]
+fn linked_pair_survives_reopen_toggle_and_rejects_an_unknown_revision() {
+    let lib = TestLibrary::new();
+    put(lib.game.join("asset"), b"abcd");
+    let patch = |result: &[u8], writes: serde_json::Value| json!({
+        "base_sha256": sha(b"abcd"), "result_sha256": sha(result), "writes": writes,
+    });
+    let store = |name: &str, data: serde_json::Value| {
+        lib.pack(name, &[("powerbattle-patch.json", &serde_json::to_vec(
+            &json!({"format": 1, "targets": {"asset": data}})
+        ).unwrap())])
+    };
+    let mut council = patch(b"xbcd", json!([[0, "78"]]));
+    council["paired"] = json!({sha(b"ybcd"): patch(b"xycd", json!([[0, "7879"]]))});
+    let mut manager = lib.open();
+    manager.add(store("Council", council)).unwrap();
+    manager.add(store("Fixes", patch(b"ybcd", json!([[0, "79"]])))).unwrap();
+    manager.add(store("Sprites", patch(b"abc!", json!([[3, "21"]])))).unwrap();
+    for (names, expected) in [
+        (vec!["Fixes"], "ybcd"), (vec!["Sprites","Fixes","Council"], "xyc!"),
+        (vec!["Council"], "xbcd"), (vec!["Council","Fixes"], "xycd"), (vec![], "abcd"),
+    ] {
+        assert!(manager.conflicts(&names).is_empty());
+        manager.apply(names).unwrap();
+        assert_eq!(fs::read(lib.game.join("asset")).unwrap(), expected.as_bytes());
+        drop(manager);
+        manager = lib.open();
+    }
+    manager.add(store("Other revision", patch(b"zbcd", json!([[0, "7a"]])))).unwrap();
+    assert!(matches!(manager.apply(["Council", "Other revision"]), Err(Error::Conflicts(_))));
+    assert_eq!(fs::read(lib.game.join("asset")).unwrap(), b"abcd");
+}
+
+#[test]
 fn confirmed_uninstall_keeps_external_edits_and_releases_the_files() {
     let library = TestLibrary::new();
     let mut manager = library.open();

@@ -263,7 +263,7 @@ impl Manager {
             .into_iter()
             .map(|name| name.as_ref().to_owned())
             .collect();
-        catalog::conflicts(&self.state.mods, &selection)
+        catalog::conflicts(&catalog::resolve_pairs(&self.state.mods, &selection), &selection)
     }
 
     pub fn apply<T: AsRef<str>>(

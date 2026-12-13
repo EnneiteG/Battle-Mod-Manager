@@ -2,6 +2,7 @@ use crate::Result;
 use crate::fs::{invalid, relative};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
@@ -57,6 +58,13 @@ impl ModSpec {
                 return Err(duplicate(path));
             }
             patch.edits(path)?;
+            for (peer, linked) in &patch.paired {
+                object_id(peer)?;
+                if linked.base_sha256 != patch.base_sha256 || !linked.paired.is_empty() {
+                    return Err(invalid_patch(path));
+                }
+                linked.edits(path)?;
+            }
         }
         Ok(())
     }
@@ -67,6 +75,8 @@ pub struct Patch {
     pub base_sha256: String,
     pub result_sha256: String,
     pub writes: Vec<(usize, String)>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    paired: BTreeMap<String, Patch>,
     #[serde(flatten)]
     extra: BTreeMap<String, Value>,
 }
@@ -77,6 +87,7 @@ impl Patch {
             base_sha256,
             result_sha256,
             writes,
+            paired: BTreeMap::new(),
             extra: BTreeMap::new(),
         }
     }
@@ -99,6 +110,39 @@ impl Patch {
             })
             .collect()
     }
+}
+
+/// Resolve only explicitly linked pairs. Names may change; the target path,
+/// pristine base and peer's standalone result identify the relevant revision.
+pub(crate) fn resolve_pairs<'a>(
+    mods: &'a BTreeMap<String, ModSpec>,
+    selected: &BTreeSet<String>,
+) -> Cow<'a, BTreeMap<String, ModSpec>> {
+    let mut pairs = Vec::new();
+    let mut uses = BTreeMap::new();
+    for (name, spec) in mods.iter().filter(|(name, _)| selected.contains(*name)) {
+        for (path, patch) in spec.patches.iter().filter(|(_, p)| !p.paired.is_empty()) {
+            for other in selected.iter().filter(|other| *other != name) {
+                let Some(peer) = mods.get(other).and_then(|s| s.patches.get(path)) else { continue };
+                let Some(linked) = patch.paired.get(&peer.result_sha256) else { continue };
+                if peer.base_sha256 == patch.base_sha256 && linked.base_sha256 == patch.base_sha256 {
+                    pairs.push((name, other, path, linked));
+                    *uses.entry((name, path)).or_insert(0) += 1;
+                    *uses.entry((other, path)).or_insert(0) += 1;
+                }
+            }
+        }
+    }
+    let mut resolved = Cow::Borrowed(mods);
+    for (owner, peer, path, linked) in pairs {
+        // Ambiguous recipes never pick a winner by installation order.
+        if uses[&(owner, path)] == 1 && uses[&(peer, path)] == 1 {
+            let entries = resolved.to_mut();
+            entries.get_mut(owner).unwrap().patches.insert(path.clone(), linked.clone());
+            entries.get_mut(peer).unwrap().patches.remove(path);
+        }
+    }
+    resolved
 }
 
 fn is_python_hex_space(c: char) -> bool {

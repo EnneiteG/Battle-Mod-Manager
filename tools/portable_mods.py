@@ -113,7 +113,40 @@ def infer_payload(root,folder,paths):
     return folder,'',paths
 
 
+def resolve_pairs(mods, selected):
+    pairs = []
+    uses = {}
+    for owner in selected:
+        for path, patch in mods[owner]['patches'].items():
+            recipes = patch.get('paired', {})
+            if not recipes:
+                continue
+            for other in selected:
+                peer = mods[other]['patches'].get(path)
+                if owner == other or peer is None or peer['base_sha256'] != patch['base_sha256']:
+                    continue
+                linked = recipes.get(peer['result_sha256'])
+                if linked is None or linked['base_sha256'] != patch['base_sha256'] or linked.get('paired'):
+                    continue
+                pairs.append((owner, other, path, linked))
+                for member in (owner, other):
+                    key = (member, path)
+                    uses[key] = uses.get(key, 0) + 1
+    effective = dict(mods)
+    for owner, other, path, linked in pairs:
+        if uses[owner, path] == uses[other, path] == 1:
+            for name in (owner, other):
+                effective[name] = {**effective[name], 'patches': dict(effective[name]['patches'])}
+            effective[owner]['patches'][path] = linked
+            del effective[other]['patches'][path]
+    return effective
+
+
 def conflicts(mods,selected):
+    return conflicts_resolved(resolve_pairs(mods, selected), selected)
+
+
+def conflicts_resolved(mods,selected):
     targets={}
     problems=[]
     for name in sorted(selected):
@@ -129,6 +162,22 @@ def conflicts(mods,selected):
                     if clash:problems.append(f'{rel} : {other} / {name}')
                 seen.append((name,category,value))
     return problems
+
+
+def checked_writes(src, spec, rel):
+    single = bytearray(src)
+    writes = []
+    for offset, text in spec['writes']:
+        data = bytes.fromhex(text)
+        end = offset + len(data)
+        if not data or not 0 <= offset <= len(src) or any(
+                start < end and offset < start + len(previous) for start, previous in writes):
+            raise ValueError(tr('Patch invalide : ') + rel)
+        writes.append((offset, data))
+        single[offset:end] = data
+    if digest(single) != spec['result_sha256']:
+        raise ValueError(tr('Patch invalide : ') + rel)
+    return writes
 
 
 class Manager:
@@ -271,7 +320,8 @@ class Manager:
         selected=set(selected)
         if mods is None:mods=self.state['mods']
         if not selected<=mods.keys():raise ValueError(tr('Mod inconnu'))
-        issues=conflicts(mods,selected)
+        effective=resolve_pairs(mods,selected)
+        issues=conflicts_resolved(effective,selected)
         if issues:raise ValueError(tr('Conflits — décocher un des mods :\n')+'\n'.join(issues))
         if read_json(self.statefile,self.state)!=self.state or self.journal.exists():
             raise ValueError(tr('État changé : rouvrir le gestionnaire.'))
@@ -284,7 +334,7 @@ class Manager:
                 if rel in full and full[rel]!=h:raise ValueError(tr('Conflit : {} et {} remplacent {}. Décocher un des deux mods.').format(owners[rel][-1],name,rel))
                 owners.setdefault(rel,[]).append(name)
                 full[rel]=h
-            for rel,spec in mods[name]['patches'].items():
+            for rel,spec in effective[name]['patches'].items():
                 patches.setdefault(rel,[]).append(spec)
                 owners.setdefault(rel,[]).append(name)
         for rel in full.keys() & patches.keys():raise ValueError(tr('Conflit sur {} : {}. Décocher un des mods.').format(rel,', '.join(owners[rel])))
@@ -305,18 +355,18 @@ class Manager:
                     raise ValueError(tr('Version incompatible ou déjà patchée : ')+rel)
                 src=self.data(want)
                 combined=bytearray(src)
+                for name in selected:
+                    source=mods[name]['patches'].get(rel)
+                    if source is not None and source != effective[name]['patches'].get(rel):
+                        checked_writes(src,source,rel)
                 intervals=[]
                 for spec in patches[rel]:
-                    single=bytearray(src)
-                    for offset,hexdata in spec['writes']:
-                        data=bytes.fromhex(hexdata)
+                    for offset,data in checked_writes(src,spec,rel):
                         end=offset+len(data)
-                        if not data or offset<0 or offset>len(src) or any(a<end and offset<b for a,b in intervals):
+                        if any(a<end and offset<b for a,b in intervals):
                             raise ValueError(tr('Patch incompatible sur {} : {}. Vérifier la sélection.').format(rel,', '.join(owners[rel])))
                         intervals.append((offset,end))
-                        single[offset:end]=data
                         combined[offset:end]=data
-                    if digest(single)!=spec['result_sha256']:raise ValueError(tr('Patch invalide : ')+rel)
                 want=self.store(bytes(combined))
             if rel in full or rel in patches:last[rel]=want
             if want!=now:changes[rel]=[now,want]

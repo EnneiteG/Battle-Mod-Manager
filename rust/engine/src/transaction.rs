@@ -190,10 +190,11 @@ impl Manager {
 
     fn plan(&self, state: &mut State, keep_modified: &BTreeSet<String>) -> Result<Changes> {
         let selected: BTreeSet<_> = state.active.iter().cloned().collect();
+        let effective = catalog::resolve_pairs(&state.mods, &selected);
         let mut full = BTreeMap::new();
         let mut patches = BTreeMap::<&str, Vec<&Patch>>::new();
         for name in &selected {
-            let spec = state.mods.get(name).ok_or_else(|| unknown_mod(name))?;
+            let spec = effective.get(name).ok_or_else(|| unknown_mod(name))?;
             spec.validate()?;
             full.extend(
                 spec.files
@@ -204,7 +205,7 @@ impl Manager {
                 patches.entry(path).or_default().push(patch);
             }
         }
-        let problems = catalog::conflicts(&state.mods, &selected);
+        let problems = catalog::conflicts(&effective, &selected);
         if !problems.is_empty() {
             return Err(Error::Conflicts(problems));
         }
@@ -251,6 +252,13 @@ impl Manager {
                 want = Some((*hash).to_owned());
             }
             if let Some(patches) = patches.get(relative) {
+                // A linked result does not waive either standalone fingerprint.
+                for name in &selected {
+                    let Some(source) = state.mods[name].patches.get(relative) else { continue };
+                    if effective[name].patches.get(relative) != Some(source) {
+                        self.compose(relative, original.as_deref(), &[source])?;
+                    }
+                }
                 want = Some(self.compose(relative, original.as_deref(), patches)?);
             }
             if (full.contains_key(relative) || patches.contains_key(relative))
