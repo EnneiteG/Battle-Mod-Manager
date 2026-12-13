@@ -15,19 +15,19 @@ modifier les modèles du jeu.
    [releases GitHub](https://github.com/EnneiteG/Battle-Mod-Manager/releases), puis lancez-le.
    C’est un exécutable autonome pour Windows x64 :
    ni Python, ni Blender, ni Rust ne sont nécessaires à son utilisation.
-2. Choisissez le **dossier d’installation du jeu**, cliquez sur **Ajouter un mod…**,
+2. Choisissez le **dossier d’installation du jeu**. Dans **Mods locaux**, cliquez sur **Ajouter un mod…**,
    choisissez son dossier ou son ZIP, puis vérifiez les destinations proposées. **Changer la cible…**
    permet de choisir un autre dossier à l’intérieur du jeu. Ajouter le mod à
    la liste ne l’installe pas encore.
 3. Fermez le jeu, cochez les mods souhaités, puis cliquez sur
-   **Installer**. Le libellé vert **Actif dans le gestionnaire** indique les
-   mods actifs. En cas de conflit, le gestionnaire indique
+   **Installer**. La coche verte indique un mod actif, le cercle vide un mod inactif.
+   En cas de conflit, le gestionnaire indique
    quels fichiers sont concernés.
 4. Pour désinstaller un mod, cochez-le puis cliquez sur **Désinstaller**.
    Les mods non cochés gardent leur état actuel. Les
    fichiers remplacés retrouvent leur état précédent ; ceux ajoutés par le mod
-   sont retirés. **Retirer de la liste…** enlève l’entrée du catalogue. Si le
-   mod est marqué **Actif dans le gestionnaire**, il faut aussi confirmer sa désinstallation.
+   sont retirés. La corbeille retire le mod de votre bibliothèque. Si le
+   mod est actif, il faut aussi confirmer sa désinstallation.
    Si ses fichiers étaient déjà présents à l’identique avant son activation, le
    gestionnaire n’a rien à réécrire et les laisse en place à la désactivation.
 
@@ -57,11 +57,14 @@ lui-même est inaccessible, ses entrées sont conservées.
 
 ## Installer depuis le catalogue GitHub
 
-1. Choisissez le dossier du jeu puis cliquez sur **Catalogue GitHub…**. Le gestionnaire lit les packs de la branche `main` du [dépôt des mods](https://github.com/EnneiteG/Jedi-Power-Battles-Mods). Git et GitHub CLI ne sont pas nécessaires.
-2. Cliquez sur **Télécharger et vérifier** pour le mod souhaité. Vérifiez la liste des fichiers à ajouter, remplacer ou patcher, fermez le jeu puis cliquez sur **Installer**. Le téléchargement seul ne modifie pas le jeu.
-3. Le mod apparaît dans la liste habituelle. Vous pouvez le désinstaller hors ligne ou rouvrir le catalogue pour vérifier si son contenu a changé. Un mod de même nom importé localement n’est pas écrasé par le catalogue.
+1. L’onglet **GitHub** affiche au démarrage les packs de la branche `main` du [dépôt des mods](https://github.com/EnneiteG/Jedi-Power-Battles-Mods), même avant le choix du dossier du jeu. Git et GitHub CLI ne sont pas nécessaires.
+2. Choisissez le dossier du jeu, puis cliquez sur **Télécharger…**. Le gestionnaire vérifie et conserve le mod sans modifier le jeu. Quand vous êtes prêt, fermez le jeu et cliquez sur **Installer** sur la ligne du mod.
+3. Le mod reste dans **GitHub**, même hors ligne. **Désinstaller** conserve le téléchargement. La corbeille le retire de la bibliothèque et demande aussi de confirmer la désinstallation si le mod est actif. La fiche du catalogue reste disponible tant que le mod est publié.
+4. **Actualiser le catalogue** recherche les mises à jour. Pour un mod actif, vérifiez les fichiers et confirmez avec **Appliquer la mise à jour**. **Voir en local** indique un mod local de même nom, qui ne sera pas écrasé.
 
-Un catalogue public est accessible sans compte. Pour un dépôt privé, il faut déjà y avoir accès : ouvrez **Accès au dépôt privé**, saisissez un jeton GitHub personnel à granularité fine autorisé pour ce seul dépôt avec **Contents: Read-only**, puis cliquez sur **Actualiser le catalogue**. Le jeton reste en mémoire pendant la session et n’est pas enregistré dans le profil.
+Faites glisser les séparateurs de l’en-tête pour ajuster les colonnes. Un double-clic rétablit les largeurs par défaut. Survolez un nom tronqué pour le lire en entier.
+
+Le catalogue public est accessible sans compte GitHub.
 
 ## Mettre à jour le gestionnaire
 

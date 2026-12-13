@@ -25,8 +25,8 @@ function Open-Rust {
     $script:exePath = $rustExe
     $script:process = Start-Manager
     $script:root = Main-Window $process
-    Confirm-Status 'Cochez les mods à installer ou à désinstaller.'
     Confirm-Status $game
+    Invoke-Node 'Mods locaux'
 }
 
 function Close-Rust {

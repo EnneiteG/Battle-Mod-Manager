@@ -178,10 +178,11 @@ try {
     $root = Main-Window $process
     Invoke-Node 'Choose game folder…'
     Select-NativePath $game
-    Confirm-Status 'Check the mods you want to install or uninstall.'
+    Confirm-Status $game
+    Confirm-Status 'Refresh catalog'
     Invoke-Node 'Language'
     Invoke-Node 'Français'
-    Confirm-Status 'Mods de cette installation'
+    Invoke-Node 'Mods locaux'
     Write-Output 'OK: English launch, native game chooser and French language switching'
 
     Invoke-Node 'Ajouter un mod…'
@@ -261,7 +262,7 @@ try {
     if ((Find-Node 'Installer').Current.IsEnabled -or (Find-Node 'Désinstaller').Current.IsEnabled) { throw 'Actions should require checked mods' }
     Write-Fixture (Join-Path $watch 'Later\files\res\watched.bin') 'startup version'
     Restart-Manager
-    Confirm-Status 'Mods de cette installation'
+    Invoke-Node 'Mods locaux'
     Confirm-Status $game
     Confirm-Status 'Later'
     Confirm-Status 'Actif dans le gestionnaire'
@@ -274,6 +275,7 @@ try {
     Invoke-Node 'Actualiser la liste'
     Confirm-Status 'Attention'
     Restart-Manager
+    Invoke-Node 'Mods locaux'
     Confirm-Status 'Attention'
     Confirm-Status 'Later'
     Toggle-Node 'Later'
@@ -281,6 +283,7 @@ try {
     Confirm-Status 'Sélection appliquée. Mods actifs : 0. Fichiers modifiés : 1.'
     Assert-Content (Join-Path $game 'res\watched.bin') 'later'
     Restart-Manager
+    Invoke-Node 'Mods locaux'
     Confirm-Status 'Retirés de la liste : Later'
     if (Child-ByName $root 'Later') { throw 'Inactive mod with missing source was not removed' }
     Toggle-Node 'Rival'
@@ -298,7 +301,7 @@ try {
     Assert-Content $shared 'manual edit'
     Invoke-Node 'Langue'
     Invoke-Node 'English'
-    Confirm-Status 'Mods for this installation'
+    Confirm-Status 'Local mods'
     Write-Output 'OK: watched parent detects new mod without activation, language and game persist on restart'
     Write-Output "SHA-256: $((Get-FileHash -LiteralPath $exePath).Hash)"
     Write-Output "Synthetic workspace: $workspace"

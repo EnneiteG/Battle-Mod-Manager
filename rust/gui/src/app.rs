@@ -1,5 +1,5 @@
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
     time::{Duration, Instant},
 };
@@ -10,7 +10,10 @@ use rfd::FileDialog;
 
 use crate::work::{Backend, Job, Outcome, Pending, SelectionChange, Text};
 use crate::updates::{self, Available, Check};
-use crate::online::{Pack, Progress};
+use crate::online::{CatalogRequest, Pack, Progress};
+
+mod list;
+use list::{Columns, Tab};
 
 const SCAN_INTERVAL: Duration = Duration::from_secs(5);
 const TITLE: Text = (
@@ -28,6 +31,7 @@ enum Status {
     Welcome,
     Opened,
     Registered(bool),
+    Downloaded(String),
     Applied { active: usize, files: usize },
     UninstalledKeepingFiles(usize),
     Removed,
@@ -52,6 +56,10 @@ impl Status {
                 "Mod ajouté à la liste. Cochez-le puis cliquez sur Installer.",
             )).to_owned(),
             Self::Registered(true) => t(("Mod updated.", "Mod mis à jour.")).to_owned(),
+            Self::Downloaded(name) => format!("{name} — {}", t((
+                "Downloaded. Click Install when ready.",
+                "Téléchargé. Cliquez sur Installer quand vous êtes prêt.",
+            ))),
             Self::Applied { active, files } => {
                 let selection = if french {
                     format!("Sélection appliquée. Mods actifs : {active}.")
@@ -130,7 +138,6 @@ struct Review {
 }
 
 enum Dialog {
-    Catalog,
     FetchPack(String, usize, Progress),
     CatalogPreview(String, Box<Preview>),
     ManagerUpdate(Available),
@@ -145,6 +152,8 @@ enum Dialog {
 
 enum MainAction {
     Catalog,
+    Download(Pack),
+    Switch(Tab),
     CheckRelease,
     Language(bool),
     Game,
@@ -158,7 +167,7 @@ enum MainAction {
 
 struct Installation {
     root: PathBuf,
-    mods: Vec<String>,
+    mods: BTreeMap<String, Option<String>>,
     active: BTreeSet<String>,
 }
 
@@ -177,9 +186,11 @@ pub struct ModManagerApp {
     manual_check: bool,
     ignored_version: Option<String>,
     restarting: bool,
+    tab: Tab,
+    columns: Columns,
+    request: Option<CatalogRequest>,
     catalog: Option<Vec<Pack>>,
     catalog_error: Option<String>,
-    catalog_token: String,
 }
 
 impl ModManagerApp {
@@ -199,9 +210,11 @@ impl ModManagerApp {
             manual_check: false,
             ignored_version: None,
             restarting: false,
+            tab: Tab::Github,
+            columns: Columns::default(),
+            request: Some(CatalogRequest::start(ctx.clone())),
             catalog: None,
             catalog_error: None,
-            catalog_token: String::new(),
         };
         app.start(ctx, Job::Start);
         app
@@ -219,6 +232,13 @@ impl ModManagerApp {
     }
 
     fn collect(&mut self, ctx: &egui::Context) {
+        if let Some(result) = self.request.as_ref().and_then(CatalogRequest::take) {
+            self.request = None;
+            match result {
+                Ok(packs) => { self.catalog = Some(packs); self.catalog_error = None; }
+                Err(error) => self.catalog_error = Some(error),
+            }
+        }
         let Some((backend, outcome)) = self.pending.as_ref().and_then(Pending::take) else {
             return;
         };
@@ -226,17 +246,22 @@ impl ModManagerApp {
         self.pending = None;
         self.next_scan = Instant::now() + SCAN_INTERVAL;
         match outcome {
-            Outcome::GithubList(result) => match result {
-                Ok(packs) => { self.catalog = Some(packs); self.catalog_error = None; }
-                Err(error) => { self.catalog_error = Some(error); }
-            },
+            Outcome::Downloaded(name) => {
+                self.selected.remove(&name);
+                self.status = Status::Downloaded(name);
+            }
             Outcome::GithubPreview(revision, result) => {
                 let cancelled = matches!(&self.dialog, Some(Dialog::FetchPack(_, _, p)) if p.cancelled());
-                self.dialog = Some(match result {
-                    Ok(preview) if !cancelled => Dialog::CatalogPreview(revision, Box::new(preview)),
-                    Err(error) if !cancelled => { self.catalog_error = Some(error); Dialog::Catalog }
-                    _ => Dialog::Catalog,
-                });
+                self.dialog = match result {
+                    Ok(preview) if !cancelled && !self.installation.as_ref()
+                        .is_some_and(|i| i.active.contains(&preview.name)) => {
+                        self.start(ctx, Job::SaveGithub(preview.name, preview.spec, revision));
+                        None
+                    }
+                    Ok(preview) if !cancelled => Some(Dialog::CatalogPreview(revision, Box::new(preview))),
+                    Err(error) if !cancelled => Some(Dialog::Notice(("Download failed", "Échec du téléchargement"), error)),
+                    _ => None,
+                };
             }
             Outcome::Started { french, previous, ignored_version } => {
                 self.ignored_version = ignored_version;
@@ -338,7 +363,8 @@ impl ModManagerApp {
             }
             self.installation = backend.manager().map(|manager| Installation {
                 root: manager.root().to_path_buf(),
-                mods: manager.state().mods.keys().cloned().collect(),
+                mods: manager.state().mods.iter().map(|(name, spec)|
+                    (name.clone(), spec.github_revision().map(str::to_owned))).collect(),
                 active: manager.state().active.iter().cloned().collect(),
             });
             self.conflicts = backend
@@ -463,121 +489,21 @@ impl ModManagerApp {
                 }
             });
             ui.add_space(5.0);
-            ui.label(installation.map_or_else(
-                || {
-                    t((
-                        "No game folder selected.",
-                        "Aucun dossier de jeu sélectionné.",
-                    ))
-                    .to_owned()
-                },
-                |installation| installation.root.display().to_string(),
-            ));
-            ui.horizontal_wrapped(|ui| {
-                if ui
-                    .add_enabled(
-                        ready,
-                        egui::Button::new(t(("Choose game folder…", "Choisir le dossier du jeu…"))),
-                    )
-                    .clicked()
-                {
+            ui.horizontal(|ui| {
+                if ui.add_enabled(ready, egui::Button::new(t(("Choose game folder…", "Choisir le dossier du jeu…")))).clicked() {
                     action = Some(MainAction::Game);
                 }
-                if ui.add_enabled(ready, egui::Button::new(t(("Browse GitHub mods…", "Catalogue GitHub…")))).clicked() {
-                    action = Some(MainAction::Catalog);
-                }
-                ui.add_enabled_ui(can_manage_mods, |ui| {
-                    if ui
-                        .button(t((
-                            "Add mod directory…",
-                            "Ajouter un répertoire de mods…",
-                        )))
-                        .on_hover_text(t((
-                            "List the mods in this directory and detect new ones without installing them.",
-                            "Lister les mods de ce répertoire et détecter les nouveaux sans les installer.",
-                        )))
-                        .clicked()
-                    {
-                        action = Some(MainAction::Watch);
-                    }
-                    if ui.button(t(("Add a mod…", "Ajouter un mod…"))).clicked() {
-                        action = Some(MainAction::Add);
-                    }
-                    if ui.button(t(("Refresh list", "Actualiser la liste")))
-                        .on_hover_text(t(("Reload mods from watched directories and apply updates to installed mods.",
-                                          "Relire les mods des répertoires suivis et appliquer les mises à jour des mods installés.")))
-                        .clicked() {
-                        action = Some(MainAction::Refresh);
-                    }
-                });
+                let path = installation.map_or_else(
+                    || t(("No game folder selected.", "Aucun dossier de jeu sélectionné.")).to_owned(),
+                    |i| i.root.display().to_string(),
+                );
+                ui.add(egui::Label::new(&path).truncate()).on_hover_text(&path);
             });
-            ui.add_space(6.0);
+            ui.add_space(4.0);
         });
 
-        egui::TopBottomPanel::bottom("version").show(ctx, |ui| {
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.weak(concat!("v", env!("CARGO_PKG_VERSION")));
-            });
-        });
-        // The middle panel owns the remaining space. Render its footer inside it
-        // so conflicts and Apply remain reachable even with a long mod list.
-        egui::CentralPanel::default().show(ctx, |ui| {
-            ui.heading(t(("Mods for this installation", "Mods de cette installation")));
-            ui.add_space(12.0);
-            let list_height = (ui.available_height() - 185.0).max(50.0);
-            let mut changed = false;
-            egui::ScrollArea::vertical()
-                .id_salt("catalogue")
-                .max_height(list_height)
-                .auto_shrink([false, false])
-                .show(ui, |ui| {
-                    if let Some(installation) = installation {
-                        if installation.mods.is_empty() {
-                            ui.label(t(("No mods added.", "Aucun mod ajouté.")));
-                        }
-                        for name in &installation.mods {
-                            ui.push_id(name, |ui| {
-                                ui.horizontal_wrapped(|ui| {
-                                    let mut selected = self.selected.contains(name);
-                                    if ui.add_enabled(can_manage_mods, egui::Checkbox::new(&mut selected, name)).changed() {
-                                        changed = true;
-                                        if selected {
-                                            self.selected.insert(name.clone());
-                                        } else {
-                                            self.selected.remove(name);
-                                        }
-                                    }
-                                    if installation.active.contains(name) {
-                                        let green = if ui.visuals().dark_mode {
-                                            egui::Color32::from_rgb(116, 218, 136)
-                                        } else {
-                                            egui::Color32::from_rgb(20, 109, 49)
-                                        };
-                                        ui.colored_label(green, t(("Active in manager", "Actif dans le gestionnaire")));
-                                        if self.missing_sources.contains(name) {
-                                            ui.colored_label(ui.visuals().warn_fg_color, t(("Warning", "Attention")))
-                                                .on_hover_text(t(("The mod folder or ZIP is missing from the watched mod directories. The mod is still installed and can be uninstalled.",
-                                                                  "Le dossier ou le ZIP de ce mod a disparu des répertoires de mods suivis. Le mod est toujours installé et peut être désinstallé.")));
-                                        }
-                                    } else {
-                                        ui.weak(t(("Inactive in manager", "Inactif dans le gestionnaire")));
-                                    }
-                                    if ui.add_enabled(can_manage_mods, egui::Button::new(t(("Update…", "Mettre à jour…")))).clicked() {
-                                        action = Some(MainAction::Update(name.clone()));
-                                    }
-                                    if ui.add_enabled(can_manage_mods, egui::Button::new(t(("Remove from list…", "Retirer de la liste…")))).clicked() {
-                                        action = Some(MainAction::Remove(name.clone()));
-                                    }
-                                });
-                            });
-                            ui.separator();
-                        }
-                    }
-                });
-
-            if changed && let (Some(manager), Some(installation)) = (manager, installation) {
-                self.conflicts = manager.conflicts(&(&installation.active | &self.selected));
-            }
+        egui::TopBottomPanel::bottom("actions").show(ctx, |ui| {
+            ui.add_space(3.0);
             if !self.conflicts.is_empty() {
                 ui.colored_label(ui.visuals().error_fg_color, t((
                     "These mods cannot be installed together:",
@@ -589,36 +515,47 @@ impl ModManagerApp {
                     }
                 });
             }
-            ui.label(t((
-                "Close the game, then check the mods you want to install or uninstall.",
-                "Fermez le jeu, puis cochez les mods à installer ou à désinstaller.",
-            )));
+            if installation.is_some() {
+                ui.label(t((
+                    "Close the game, then check the mods you want to install or uninstall.",
+                    "Fermez le jeu, puis cochez les mods à installer ou à désinstaller.",
+                )));
+            }
             ui.horizontal(|ui| {
                 let can_install = can_manage_mods && self.conflicts.is_empty()
                     && installation.is_some_and(|i| !self.selected.is_subset(&i.active));
                 let can_uninstall = can_manage_mods
                     && installation.is_some_and(|i| !self.selected.is_disjoint(&i.active));
-                if ui.add_enabled(can_install, egui::Button::new(t(("Install", "Installer")))).clicked()
+                if ui.add_enabled(can_install, egui::Button::new(t(("Install", "Installer"))).min_size(egui::vec2(96.0, 25.0))).clicked()
                     && let Some(i) = installation {
                     action = Some(MainAction::SetActive(&i.active | &self.selected));
                 }
-                if ui.add_enabled(can_uninstall, egui::Button::new(t(("Uninstall", "Désinstaller")))).clicked()
+                if ui.add_enabled(can_uninstall, egui::Button::new(t(("Uninstall", "Désinstaller"))).min_size(egui::vec2(96.0, 25.0))).clicked()
                     && let Some(i) = installation {
                     action = Some(MainAction::SetActive(&i.active - &self.selected));
                 }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.weak(concat!("v", env!("CARGO_PKG_VERSION")));
+                });
             });
             if self.pending.is_some() {
                 ui.horizontal(|ui| {
                     ui.spinner();
                     ui.label(t(("Working…", "Opération en cours…")));
                 });
-            } else {
+            } else if !matches!(self.status, Status::Opened) {
                 egui::ScrollArea::vertical().id_salt("status").max_height(55.0).show(ui, |ui| {
                     self.status.show(ui, self.french);
                 });
             }
+            ui.add_space(3.0);
         });
 
+        egui::CentralPanel::default().show(ctx, |ui| {
+            if let Some(list_action) = self.mod_list(ui, can_manage_mods) {
+                action = Some(list_action);
+            }
+        });
         action
     }
 
@@ -626,9 +563,22 @@ impl ModManagerApp {
         let t = |text| tr(self.french, text);
         match action {
             MainAction::Catalog => {
-                self.dialog = Some(Dialog::Catalog);
                 self.catalog_error = None;
-                self.start(ctx, Job::BrowseGithub(self.catalog_token.trim().into()));
+                self.request = Some(CatalogRequest::start(ctx.clone()));
+            }
+            MainAction::Switch(tab) => {
+                if self.tab != tab {
+                    self.tab = tab;
+                    self.selected.clear();
+                    if let Some(m) = self.backend.as_ref().and_then(Backend::manager) {
+                        self.conflicts = m.conflicts(&m.state().active);
+                    }
+                }
+            }
+            MainAction::Download(pack) => {
+                let progress = Progress::default();
+                self.dialog = Some(Dialog::FetchPack(pack.name.clone(), pack.count(), progress.clone()));
+                self.start(ctx, Job::DownloadGithub(pack, progress, ctx.clone()));
             }
             MainAction::CheckRelease => {
                 self.manual_check = true;
@@ -678,74 +628,10 @@ impl ModManagerApp {
         let mut choose_source = None;
         let mut pick_target = false;
         let mut job = None;
-        let mut next_dialog = None;
 
         egui::Modal::new(egui::Id::new("manager-dialog")).show(ctx, |ui| {
             ui.set_width((ctx.content_rect().width() - 70.0).clamp(360.0, 670.0));
             match &mut dialog {
-                Dialog::Catalog => {
-                    ui.heading(t(("GitHub mod catalog", "Catalogue de mods GitHub")));
-                    ui.hyperlink_to("EnneiteG / Jedi-Power-Battles-Mods", "https://github.com/EnneiteG/Jedi-Power-Battles-Mods");
-                    if let Some(error) = &self.catalog_error {
-                        ui.colored_label(ui.visuals().error_fg_color, error);
-                    }
-                    ui.collapsing(t(("Private repository access", "Accès au dépôt privé")), |ui| {
-                        ui.label(t(("For private access, use a fine-grained GitHub token with read-only Contents access to this repository. It stays in memory for this session.",
-                                    "Pour un dépôt privé, utilisez un jeton GitHub à granularité fine avec accès Contenus en lecture seule à ce dépôt. Il reste en mémoire pour cette session.")));
-                        ui.add_enabled(!busy, egui::TextEdit::singleline(&mut self.catalog_token).password(true)
-                            .hint_text(t(("Read-only token", "Jeton en lecture seule"))));
-                    });
-                    if !busy && self.catalog_error.is_some() {
-                        ui.label(t(("If GitHub returns 404, check your repository access. For 403/429, check permissions or try again later.",
-                                    "Erreur 404 : vérifiez votre accès au dépôt. Pour 403/429, vérifiez les permissions ou réessayez plus tard.")));
-                    }
-                    if manager.is_none() && !busy {
-                        ui.label(t(("Choose a game folder in the main window to install mods.", "Choisissez un dossier de jeu dans la fenêtre principale pour installer des mods.")));
-                    }
-                    if busy {
-                        ui.spinner();
-                    } else if let Some(packs) = &self.catalog {
-                        if packs.is_empty() { ui.label(t(("No mod packs found.", "Aucun pack trouvé."))); }
-                        egui::ScrollArea::vertical().max_height(ctx.content_rect().height() * 0.45).show(ui, |ui| {
-                            for pack in packs {
-                                ui.push_id(&pack.name, |ui| ui.horizontal_wrapped(|ui| {
-                                    ui.label(&pack.name);
-                                    ui.weak(format!("{:.1} MiB", pack.size as f64 / 1048576.0));
-                                    let existing = manager.and_then(|m| m.state().mods.get(&pack.name));
-                                    let active = manager.is_some_and(|m| m.state().active.contains(&pack.name));
-                                    match existing {
-                                        Some(spec) if spec.github_revision().is_none() => {
-                                            ui.weak(t(("Already in local library", "Déjà dans la bibliothèque locale")));
-                                        }
-                                        Some(spec) if active && spec.github_revision() == Some(&pack.revision) => {
-                                            ui.weak(t(("Installed", "Installé")));
-                                        }
-                                        _ => {
-                                            let label = if existing.is_some_and(|s| s.github_revision() != Some(&pack.revision)) {
-                                                ("Preview update", "Voir la mise à jour")
-                                            } else {
-                                                ("Download and preview", "Télécharger et vérifier")
-                                            };
-                                            if ui.add_enabled(manager.is_some(), egui::Button::new(t(label))).clicked() {
-                                                let progress = Progress::default();
-                                                next_dialog = Some(Dialog::FetchPack(pack.name.clone(), pack.count(), progress.clone()));
-                                                self.catalog_error = None;
-                                                job = Some(Job::DownloadGithub(pack.clone(), self.catalog_token.trim().into(), progress, ctx.clone()));
-                                            }
-                                        }
-                                    }
-                                }));
-                            }
-                        });
-                    }
-                    ui.horizontal(|ui| {
-                        if ui.add_enabled(!busy, egui::Button::new(t(("Refresh catalog", "Actualiser le catalogue")))).clicked() {
-                            self.catalog_error = None;
-                            job = Some(Job::BrowseGithub(self.catalog_token.trim().into()));
-                        }
-                        close = ui.add_enabled(!busy, egui::Button::new(t(("Close", "Fermer")))).clicked();
-                    });
-                }
                 Dialog::FetchPack(name, count, progress) => {
                     ui.heading(name.as_str());
                     ui.label(t(("Downloading and verifying files…", "Téléchargement et vérification des fichiers…")));
@@ -759,8 +645,8 @@ impl ModManagerApp {
                         show_preview(ui, french, manager.root(), preview, manager.state().mods.get(&preview.name));
                         ui.label(t(("Close the game before installing.", "Fermez le jeu avant l’installation.")));
                         ui.horizontal(|ui| {
-                            if ui.button(t(CANCEL)).clicked() { next_dialog = Some(Dialog::Catalog); }
-                            if ui.button(t(("Install", "Installer"))).clicked() {
+                            close = ui.button(t(CANCEL)).clicked();
+                            if ui.button(t(("Apply update", "Appliquer la mise à jour"))).clicked() {
                                 job = Some(Job::InstallGithub(preview.name.clone(), preview.spec.clone(), tree.clone()));
                                 close = true;
                             }
@@ -900,7 +786,17 @@ impl ModManagerApp {
                 Dialog::Remove(name) => {
                     ui.heading(name.as_str());
                     let installed = self.installation.as_ref().is_some_and(|i| i.active.contains(name.as_str()));
-                    let (message, confirm) = if installed {
+                    let github = self.installation.as_ref()
+                        .is_some_and(|i| i.mods.get(name.as_str()).is_some_and(Option::is_some));
+                    let (message, confirm) = if github && installed {
+                        (("Uninstall this mod and remove its download from this library?",
+                          "Désinstaller ce mod et retirer son téléchargement de cette bibliothèque ?"),
+                         ("Uninstall and remove", "Désinstaller et retirer"))
+                    } else if github {
+                        (("Remove the download from this library? No game files will change.",
+                          "Retirer le téléchargement de cette bibliothèque ? Aucun fichier du jeu ne sera modifié."),
+                         ("Remove download", "Retirer le téléchargement"))
+                    } else if installed {
                         (("This mod is installed. Uninstall it and remove it from the list?",
                           "Ce mod est installé. Le désinstaller et le retirer de la liste ?"),
                          ("Uninstall and remove", "Désinstaller et retirer"))
@@ -910,6 +806,10 @@ impl ModManagerApp {
                          ("Remove from list", "Retirer de la liste"))
                     };
                     ui.label(t(message));
+                    if github {
+                        ui.label(t(("The GitHub catalog is unaffected. You can download the mod again if it is still available.",
+                                    "Le catalogue GitHub reste intact. Vous pourrez télécharger à nouveau ce mod s’il est toujours disponible.")));
+                    }
                     ui.horizontal(|ui| {
                         close = ui.button(t(CANCEL)).clicked();
                         if ui.button(t(confirm)).clicked() {
@@ -954,9 +854,7 @@ impl ModManagerApp {
                 }
             }
         }
-        if next_dialog.is_some() {
-            self.dialog = next_dialog;
-        } else if !close {
+        if !close {
             self.dialog = Some(dialog);
         }
         if let Some((zip, update)) = choose_source {

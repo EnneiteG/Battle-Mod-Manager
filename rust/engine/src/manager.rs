@@ -230,11 +230,7 @@ impl Manager {
         Ok(())
     }
 
-    /// Register the preview and activate it in a single recoverable installation.
-    pub fn install_github_mod(&mut self, name: &str, mut spec: ModSpec, tree: &str) -> Result<usize> {
-        let profile = self.profile.clone();
-        let _operation = profile.operation();
-        self.check_current()?;
+    fn github_spec(&self, name: &str, mut spec: ModSpec, tree: &str) -> Result<ModSpec> {
         if tree.len() != 40 || !tree.bytes().all(|b| b.is_ascii_hexdigit()) {
             return Err(invalid("Invalid Git revision.", "Révision Git invalide."));
         }
@@ -246,6 +242,26 @@ impl Manager {
         spec.import_source = None;
         spec.import_destination = None;
         spec.github_tree = Some(tree.to_owned());
+        Ok(spec)
+    }
+
+    /// Keep a verified download available offline without touching the game.
+    pub fn save_github_mod(&mut self, name: &str, spec: ModSpec, tree: &str) -> Result<()> {
+        let profile = self.profile.clone();
+        let _operation = profile.operation();
+        if self.state.active.iter().any(|n| n == name) {
+            return Err(invalid("Confirm the update of this active mod.", "Confirmez la mise à jour de ce mod actif."));
+        }
+        let spec = self.github_spec(name, spec, tree)?;
+        self.register_inner(name, spec, self.state.mods.contains_key(name))
+    }
+
+    /// Register the preview and activate it in a single recoverable installation.
+    pub fn install_github_mod(&mut self, name: &str, spec: ModSpec, tree: &str) -> Result<usize> {
+        let profile = self.profile.clone();
+        let _operation = profile.operation();
+        self.check_current()?;
+        let spec = self.github_spec(name, spec, tree)?;
         let mut state = self.state.clone();
         state.mods.insert(name.to_owned(), spec);
         if !state.active.iter().any(|n| n == name) {

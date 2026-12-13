@@ -9,6 +9,7 @@ use std::{
     fs::File,
     io::Write,
     sync::{
+        mpsc::{self, Receiver, TryRecvError},
         Arc,
         atomic::{AtomicBool, AtomicUsize, Ordering},
     },
@@ -50,6 +51,29 @@ pub struct Pack {
     pub size: u64,
     commit: String,
     files: Vec<Entry>,
+}
+
+// Fetching the index never needs the game profile lock. A slow or unreachable
+// GitHub must not block opening a game, local operations or closing the app.
+pub struct CatalogRequest(Receiver<std::result::Result<Vec<Pack>, String>>);
+
+impl CatalogRequest {
+    pub fn start(ctx: egui::Context) -> Self {
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(list("").map_err(|e| e.to_string()));
+            ctx.request_repaint();
+        });
+        Self(rx)
+    }
+
+    pub fn take(&self) -> Option<std::result::Result<Vec<Pack>, String>> {
+        match self.0.try_recv() {
+            Ok(result) => Some(result),
+            Err(TryRecvError::Empty) => None,
+            Err(TryRecvError::Disconnected) => Some(Err("GitHub: connection interrupted / connexion interrompue".into())),
+        }
+    }
 }
 
 #[derive(Clone, Default)]
@@ -271,11 +295,11 @@ mod tests {
         let packs = list(&token).unwrap();
         let pack = packs
             .iter()
-            .find(|p| p.name == "Models - PS1 Power-Up")
+            .find(|p| p.name == "UI - Character Select Background")
             .unwrap();
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path().join("game");
-        let file = root.join("res/model/check.bmd");
+        let file = root.join("res/front/NewUI/BlueBackground.png");
         std::fs::create_dir_all(file.parent().unwrap()).unwrap();
         std::fs::write(&file, b"original").unwrap();
         let mut manager = Manager::open(tmp.path().join("home"), root).unwrap();
@@ -285,8 +309,11 @@ mod tests {
         assert_eq!(progress.done(), pack.count());
         assert_eq!(std::fs::read(&file).unwrap(), b"original");
         manager
-            .install_github_mod(&pack.name, preview.spec, &pack.revision)
+            .save_github_mod(&pack.name, preview.spec, &pack.revision)
             .unwrap();
+        assert!(manager.state().active.is_empty());
+        assert_eq!(std::fs::read(&file).unwrap(), b"original");
+        manager.apply([&pack.name]).unwrap();
         assert_eq!(
             manager.state().mods[&pack.name].github_revision(),
             Some(pack.revision.as_str())
@@ -315,7 +342,7 @@ mod tests {
                 .exists()
         );
         println!(
-            "{} packs visible; model installation restored; incompatible fix left game unchanged.",
+            "{} packs visible; background restored; incompatible fix left game unchanged.",
             packs.len()
         );
     }

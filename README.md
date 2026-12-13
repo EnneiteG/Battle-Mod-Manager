@@ -13,16 +13,16 @@ extension for editing the game’s models, or with a mod made by someone else.
 1. Download **`Battle-Mod-Manager.exe`** from
    [Releases](https://github.com/EnneiteG/Battle-Mod-Manager/releases) and run it.
    This standalone Windows x64 executable needs no Python, Blender or Rust installation.
-2. Choose your **game installation folder**. Click **Add a mod…**, choose a folder or ZIP, and
+2. Choose your **game installation folder**. Under **Local mods**, click **Add a mod…**, choose a folder or ZIP, and
    review where its files will go. Use **Change destination…** to select another
    directory inside the game. Adding it to the list doesn’t install it.
 3. Close the game, check the mods you want, then click **Install**.
-   The green **Active in manager** label shows which mods are active.
+   A green check marks an active mod; an empty circle marks an inactive one.
    If two mods conflict, the manager shows the affected files.
 4. To uninstall a mod, check its box and click **Uninstall**. Unchecked mods
    keep their current state. Replaced files are restored
-   to their previous state; files added by the mod are removed. **Remove from
-   list…** removes the catalog entry. If the mod is marked **Active in manager**,
+   to their previous state; files added by the mod are removed. The trash
+   icon removes the library entry. If the mod is active,
    you also need to confirm that you want to uninstall it.
    If matching files were already present before activation, the manager
    doesn't rewrite them and leaves them in place when you deactivate the mod.
@@ -50,11 +50,14 @@ directories are kept.
 
 ## Install from the GitHub catalog
 
-1. Choose the game folder, then click **Browse GitHub mods…**. The manager lists packs from the `main` branch of the [mod repository](https://github.com/EnneiteG/Jedi-Power-Battles-Mods). Git and GitHub CLI are not required.
-2. Click **Download and preview** next to a mod. Review the files to add, replace or patch, close the game, and click **Install**. Downloading alone does not change the game.
-3. Use the main list to uninstall the mod even when offline. Reopen the catalog to check for changed packs. A local import with the same name will not be overwritten.
+1. The **GitHub** tab lists packs from the `main` branch of the [mod repository](https://github.com/EnneiteG/Jedi-Power-Battles-Mods) on startup, even before you choose a game folder. Git and GitHub CLI are not required.
+2. Choose the game folder and click **Download…**. The manager verifies and saves the mod without changing the game. When ready, close the game and click **Install** on the mod’s row.
+3. The mod stays under **GitHub**, even offline. **Uninstall** keeps the download. The trash icon removes it from your library and asks you to confirm uninstallation if active. The catalog entry remains available while the mod is published.
+4. Click **Refresh catalog** to check for updates. For active mods, review the files and confirm with **Apply update**. **View local** indicates a local import with the same name, which will not be overwritten.
 
-Public catalogs require no account. For a private repository you already have access to, open **Private repository access**, enter a personal fine-grained GitHub token restricted to that repository with **Contents: Read-only**, and click **Refresh catalog**. The token stays in memory for the session and is not saved in your profile.
+Drag header dividers to resize columns. Double-click to reset the widths. Hover over a truncated name to see it in full.
+
+The public catalog requires no GitHub account.
 
 ## Update the manager
 

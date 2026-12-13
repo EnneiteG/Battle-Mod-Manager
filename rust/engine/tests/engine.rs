@@ -89,6 +89,36 @@ fn persists_files_beyond_win32_max_path() {
 }
 
 #[test]
+fn github_download_survives_restart_without_activation_and_removes_cleanly() {
+    let lib = TestLibrary::new();
+    let path = lib.game.join("res/sample");
+    put(&path, b"original");
+    let mut manager = lib.open();
+    let source = lib.pack("download", &[("res/sample", b"downloaded")]);
+    let spec = manager.preview(&source, None).unwrap().spec;
+    let tree = "a".repeat(40);
+    manager.register("Local", spec.clone(), false).unwrap();
+    assert!(manager.save_github_mod("local", spec.clone(), &tree).is_err());
+    manager.save_github_mod("Online", spec.clone(), &tree).unwrap();
+    drop(manager);
+    fs::remove_dir_all(source).unwrap();
+    let mut manager = lib.open();
+    assert_eq!(manager.state().mods["Online"].github_revision(), Some(tree.as_str()));
+    assert!(manager.state().active.is_empty());
+    assert_eq!(fs::read(&path).unwrap(), b"original");
+    manager.remove("Online").unwrap();
+    assert_eq!(fs::read(&path).unwrap(), b"original");
+    manager.save_github_mod("Online", spec.clone(), &tree).unwrap();
+    manager.apply(["Online"]).unwrap();
+    assert_eq!(fs::read(&path).unwrap(), b"downloaded");
+    assert!(manager.save_github_mod("Online", spec, &"b".repeat(40)).is_err());
+    manager.remove("Online").unwrap();
+    assert!(!manager.state().mods.contains_key("Online"));
+    assert!(manager.state().mods.contains_key("Local"));
+    assert_eq!(fs::read(&path).unwrap(), b"original");
+}
+
+#[test]
 fn github_update_is_atomic_and_does_not_take_over_local_imports() {
     let library = TestLibrary::new();
     let mut manager = library.open();

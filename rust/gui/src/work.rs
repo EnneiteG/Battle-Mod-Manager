@@ -17,8 +17,8 @@ pub enum SelectionChange {
 }
 
 pub enum Job {
-    BrowseGithub(String),
-    DownloadGithub(crate::online::Pack, String, crate::online::Progress, egui::Context),
+    DownloadGithub(crate::online::Pack, crate::online::Progress, egui::Context),
+    SaveGithub(String, ModSpec, String),
     InstallGithub(String, ModSpec, String),
     Start,
     Open(PathBuf),
@@ -34,8 +34,8 @@ pub enum Job {
 }
 
 pub enum Outcome {
-    GithubList(std::result::Result<Vec<crate::online::Pack>, String>),
     GithubPreview(String, std::result::Result<Preview, String>),
+    Downloaded(String),
     Started {
         french: bool,
         ignored_version: Option<String>,
@@ -89,11 +89,13 @@ impl Backend {
     fn run(&mut self, job: Job) -> Outcome {
         let failed = |title| move |error| Outcome::Failed(title, error);
         match job {
-            Job::BrowseGithub(token) => Outcome::GithubList(crate::online::list(&token).map_err(|e| e.to_string())),
-            Job::DownloadGithub(pack, token, progress, ctx) => {
-                let result = pack.preview(self.installation(), &token, &progress, &ctx);
+            Job::DownloadGithub(pack, progress, ctx) => {
+                let result = pack.preview(self.installation(), "", &progress, &ctx);
                 Outcome::GithubPreview(pack.revision, result.map_err(|e| e.to_string()))
             }
+            Job::SaveGithub(name, spec, revision) => self.installation().save_github_mod(&name, spec, &revision)
+                .map(|()| Outcome::Downloaded(name))
+                .unwrap_or_else(failed(("Cannot save download", "Enregistrement du téléchargement impossible"))),
             Job::InstallGithub(name, spec, revision) => self.installation().install_github_mod(&name, spec, &revision)
                 .map(Outcome::Applied)
                 .unwrap_or_else(failed(("Cannot install catalog mod", "Installation du mod du catalogue impossible"))),
