@@ -44,6 +44,7 @@ enum Status {
     UninstalledKeepingFiles(usize),
     Removed,
     Watching(PathBuf),
+    Unwatched(PathBuf),
     Scanned(Result<ScanResult>),
 }
 
@@ -95,6 +96,7 @@ impl Status {
                 t(("Watching:", "Répertoire suivi :")),
                 path.display()
             ),
+            Self::Unwatched(path) => format!("{} {}", t(("No longer watching:", "Suivi arrêté :")), path.display()),
             Self::Scanned(Ok(scan)) => {
                 if scan.added.is_empty() && scan.updated.is_empty() && scan.removed.is_empty() && scan.errors.is_empty() {
                     ui.label(t(("The list is up to date.", "La liste est à jour.")));
@@ -155,6 +157,7 @@ enum Dialog {
     Notice(Text, String),
     ChooseSource { update: Option<String> },
     Review(Box<Review>),
+    Unwatch(PathBuf),
     Remove(String),
 }
 
@@ -168,6 +171,7 @@ enum MainAction {
     Game,
     Add,
     Watch,
+    Unwatch(PathBuf),
     Refresh,
     SetActive(BTreeSet<String>),
     Update(String),
@@ -191,6 +195,8 @@ pub struct ModManagerApp {
     dialog: Option<Dialog>,
     next_scan: Instant,
     missing_sources: BTreeSet<String>,
+    watched: BTreeMap<PathBuf, bool>,
+    show_watched: bool,
     check: Option<Check>,
     manual_check: bool,
     ignored_version: Option<String>,
@@ -216,6 +222,8 @@ impl ModManagerApp {
             dialog: None,
             next_scan: Instant::now(),
             missing_sources: BTreeSet::new(),
+            watched: BTreeMap::new(),
+            show_watched: true,
             check: Some(Check::start(ctx.clone())),
             manual_check: false,
             ignored_version: None,
@@ -253,7 +261,14 @@ impl ModManagerApp {
                         self.handle_details(ctx, panel.name.clone());
                     }
                 }
-                Err(error) => self.catalog_error = Some(error),
+                Err(error) => {
+                    // Keep the most recent live list on refresh. On a cold start
+                    // the embedded snapshot still allows verified raw downloads.
+                    if self.catalog.is_none() {
+                        self.catalog = crate::online::bundled_catalog().ok();
+                    }
+                    self.catalog_error = Some(error);
+                }
             }
         }
         let Some((backend, outcome)) = self.pending.as_ref().and_then(Pending::take) else {
@@ -301,6 +316,7 @@ impl ModManagerApp {
                 self.details = None;
                 self.selected.clear();
                 self.missing_sources.clear();
+                self.watched.clear();
                 self.finish_refresh(scan, true);
                 if let Err(error) = saved {
                     self.dialog = Some(Dialog::Notice(
@@ -347,10 +363,22 @@ impl ModManagerApp {
                 self.status = Status::UninstalledKeepingFiles(files);
             }
             Outcome::Watching(path) => {
+                self.show_watched = true;
                 self.status = Status::Watching(path);
                 self.start(ctx, Job::Scan);
             }
+            Outcome::Unwatched(path) => {
+                self.watched.remove(&path);
+                if let Some(manager) = self.backend.as_ref().and_then(Backend::manager) {
+                    self.missing_sources.retain(|name| manager.state().mods.get(name)
+                        .and_then(|spec| spec.import_source()).and_then(Path::parent) != Some(path.as_path()));
+                }
+                self.status = Status::Unwatched(path);
+            }
             Outcome::Scanned(scan) => {
+                if let Ok(result) = &scan {
+                    self.update_watched(result);
+                }
                 if !scan
                     .as_ref()
                     .is_ok_and(|scan| scan.added.is_empty() && scan.errors.is_empty())
@@ -401,8 +429,16 @@ impl ModManagerApp {
         }
     }
 
+    fn update_watched(&mut self, scan: &ScanResult) {
+        self.watched = scan.watched_directories.iter().map(|path| {
+            let available = !scan.errors.iter().any(|e| e.source == *path);
+            (path.clone(), available)
+        }).collect();
+    }
+
     fn finish_refresh(&mut self, scan: Result<ScanResult>, opening: bool) {
         if let Ok(scan) = &scan {
+            self.update_watched(scan);
             self.missing_sources.clone_from(&scan.missing_active);
             if opening && scan.added.is_empty() && scan.updated.is_empty()
                 && scan.removed.is_empty() && scan.errors.is_empty() {
@@ -610,7 +646,6 @@ impl ModManagerApp {
         match action {
             MainAction::Details(name) => self.handle_details(ctx, name),
             MainAction::Catalog => {
-                self.catalog_error = None;
                 self.request = Some(CatalogRequest::start(ctx.clone()));
             }
             MainAction::Switch(tab) => {
@@ -646,6 +681,7 @@ impl ModManagerApp {
             }
             MainAction::Add => self.dialog = Some(Dialog::ChooseSource { update: None }),
             MainAction::Refresh => self.start(ctx, Job::Refresh),
+            MainAction::Unwatch(path) => self.dialog = Some(Dialog::Unwatch(path)),
             MainAction::Watch => {
                 if let Some(path) = FileDialog::new()
                     .set_parent(frame)
@@ -829,6 +865,21 @@ impl ModManagerApp {
                                 close = true;
                             }
                         });
+                    });
+                }
+                Dialog::Unwatch(path) => {
+                    ui.heading(t(("Stop watching this directory?", "Arrêter le suivi de ce répertoire ?")));
+                    ui.label(path.display().to_string());
+                    ui.label(t((
+                        "Inactive mods from this directory will leave the list. Installed mods and all files will stay in place. Adding the directory again will rediscover all its mods.",
+                        "Les mods inactifs de ce répertoire seront retirés de la liste. Les mods installés et tous les fichiers seront conservés. Si vous ajoutez à nouveau le répertoire, tous ses mods seront redétectés.",
+                    )));
+                    ui.horizontal(|ui| {
+                        close = ui.button(t(CANCEL)).clicked();
+                        if ui.button(t(("Stop watching", "Arrêter le suivi"))).clicked() {
+                            job = Some(Job::Unwatch(path.clone()));
+                            close = true;
+                        }
                     });
                 }
                 Dialog::Remove(name) => {

@@ -36,6 +36,26 @@ struct Tree {
     tree: Vec<Entry>,
     truncated: bool,
 }
+
+#[derive(Deserialize)]
+struct Snapshot {
+    commit: String,
+    #[serde(flatten)]
+    data: Tree,
+}
+
+fn snapshot() -> Result<Snapshot> {
+    Ok(serde_json::from_slice(include_bytes!("../assets/catalog-index.json"))?)
+}
+
+pub fn bundled_catalog() -> Result<Vec<Pack>> {
+    let saved = snapshot()?;
+    if !oid(&saved.commit) {
+        return Err("Invalid bundled catalog".into());
+    }
+    index(&saved.commit, saved.data)
+}
+
 #[derive(Clone, Deserialize)]
 struct Entry {
     path: String,
@@ -118,6 +138,10 @@ pub fn list(token: &str) -> Result<Vec<Pack>> {
     let commit = branch.object.sha;
     if !oid(&commit) {
         return Err("Invalid commit / Commit invalide".into());
+    }
+    // Avoid a second API call when the published tree is already embedded.
+    if let Ok(saved) = snapshot() && saved.commit == commit {
+        return index(&commit, saved.data);
     }
     let tree = api(
         &format!("git/trees/{commit}?recursive=1"),
@@ -306,6 +330,18 @@ mod tests {
             {"mode":"100644", "path":"docs/about.md","sha":id,"size":12},
             {"mode":mode,"path":path,"sha":id,"size":12}]}))
         .unwrap()
+    }
+
+    #[test]
+    fn bundled_catalog_has_pinned_downloads_and_documentation() {
+        let packs = bundled_catalog().unwrap();
+        assert!(packs.len() >= 10);
+        for pack in packs {
+            assert!(oid(&pack.commit) && oid(&pack.revision));
+            assert!(pack.count() > 0 && pack.size > 0);
+            assert!(pack.files.iter().all(|e| oid(&e.sha)));
+            assert!(pack.docs.contains_key("README.md"));
+        }
     }
 
     #[test]

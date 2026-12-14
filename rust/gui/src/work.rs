@@ -26,6 +26,7 @@ pub enum Job {
     Register(String, ModSpec, bool),
     Change(SelectionChange, BTreeSet<String>),
     Watch(PathBuf),
+    Unwatch(PathBuf),
     Scan,
     Refresh,
     Language(bool),
@@ -49,6 +50,7 @@ pub enum Outcome {
     ReviewModified(SelectionChange, BTreeSet<String>),
     UninstalledKeepingFiles(usize),
     Watching(PathBuf),
+    Unwatched(PathBuf),
     Scanned(Result<ScanResult>),
     Refreshed(Result<ScanResult>),
     Language(bool),
@@ -155,6 +157,9 @@ impl Backend {
                 .watch(&path)
                 .map(|_| Outcome::Watching(path))
                 .unwrap_or_else(failed(("Cannot watch folder", "Répertoire non ajouté"))),
+            Job::Unwatch(path) => self.installation().unwatch(&path)
+                .map(|()| Outcome::Unwatched(path))
+                .unwrap_or_else(failed(("Cannot stop watching folder", "Impossible d’arrêter le suivi du répertoire"))),
             Job::Scan => Outcome::Scanned(self.installation().scan_repositories()),
             Job::Refresh => Outcome::Refreshed(self.installation().refresh_repositories()),
             Job::IgnoreVersion(version) => self.profile().ignore_manager_version(version.clone())

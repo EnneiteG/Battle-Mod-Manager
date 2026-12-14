@@ -37,7 +37,16 @@ Si le mod est déjà actif, la confirmation applique la mise à jour immédiatem
 fermez d’abord le jeu.
 
 **Ajouter un répertoire de mods…** ajoute à la liste les mods du dossier parent
-choisi et continue à détecter les nouveaux dossiers et ZIP, sans les activer. Le menu **Langue** permet de passer du français
+choisi et continue à détecter les nouveaux dossiers et ZIP, sans les activer.
+Dans **Mods locaux**, **Répertoires suivis** affiche les chemins de cette installation,
+même si un dossier est inaccessible. Survolez un chemin pour le lire en entier,
+cliquez sur **Copier** pour le récupérer ou sur le titre pour replier la liste.
+La corbeille à côté de **Copier** arrête le suivi et retire de la liste les mods
+inactifs de ce répertoire sans supprimer de fichiers ni
+désinstaller de mods. Si vous ajoutez à nouveau ce répertoire, les mods retirés
+de la liste seront redétectés sans être activés.
+
+Le menu **Langue** permet de passer du français
 à l’anglais. La langue, le dernier jeu, la bibliothèque de mods et les
 sauvegardes sont conservés dans `%LOCALAPPDATA%\PowerBattle Mod Manager\`.
 

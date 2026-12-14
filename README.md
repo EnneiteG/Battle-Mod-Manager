@@ -32,7 +32,15 @@ itself. To install a newer version, use **Update…**. If the mod is already
 active, confirming the update applies it immediately, so close the game first.
 
 **Add mod directory…** lets you select a parent folder and imports its mods and newly detected folders and ZIPs into the
-list without activating them. The **Language** menu switches between English
+list without activating them. Under **Local mods**, **Watched directories** lists
+the paths for this installation, including unavailable folders. Hover to see a full
+path, click **Copy** to copy it, or click the heading to collapse the list.
+The trash icon next to **Copy** stops watching the directory and removes its
+inactive mods from the list without deleting
+files or uninstalling mods. Adding it again rediscovers mods removed from the
+list without activating them.
+
+The **Language** menu switches between English
 and French. The manager remembers the language and last game and stores its mod
 library and backups in `%LOCALAPPDATA%\PowerBattle Mod Manager\`.
 

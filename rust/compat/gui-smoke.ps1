@@ -195,6 +195,7 @@ try {
     Invoke-Node 'Language'
     Invoke-Node 'Français'
     Invoke-Node 'Mods locaux'
+    Confirm-Status 'Aucun répertoire ajouté.'
     Write-Output 'OK: English launch, native game chooser and French language switching'
 
     Invoke-Node 'Ajouter un mod…'
@@ -269,9 +270,35 @@ try {
     Invoke-Node 'Ajouter un répertoire de mods…'
     Select-NativePath $watch
     Confirm-Status "Répertoire suivi : $watch"
+    Confirm-Status $watch
+    Invoke-Node 'Répertoires suivis (1)'
+    Wait-Until 'collapsed directories' { !(Child-ByName $root $watch) } | Out-Null
+    Invoke-Node 'Répertoires suivis (1)'
+    Confirm-Status $watch
     Write-Fixture (Join-Path $watch 'Later\files\res\watched.bin') 'later'
     Confirm-Status 'Later'
     Assert-Absent (Join-Path $game 'res\watched.bin')
+    Invoke-Node 'Retirer de la liste…'
+    Invoke-Node 'Retirer de la liste'
+    Wait-Until 'removed watched mod' { !(Child-ByName $root 'Later') } | Out-Null
+    Write-Fixture (Join-Path $watch 'Inactive\files\res\inactive.bin') 'inactive'
+    Confirm-Status 'Inactive'
+    Invoke-Node 'Arrêter le suivi de ce répertoire…'
+    Invoke-Node 'Annuler'
+    Confirm-Status $watch
+    Invoke-Node 'Arrêter le suivi de ce répertoire…'
+    Invoke-Node 'Arrêter le suivi'
+    Confirm-Status 'Aucun répertoire ajouté.'
+    if (Child-ByName $root 'Inactive') { throw 'Inactive mod still listed' }
+    Confirm-Status 'Rival'
+    Assert-Content (Join-Path $watch 'Inactive\files\res\inactive.bin') 'inactive'
+    Assert-Content (Join-Path $watch 'Later\files\res\watched.bin') 'later'
+    Invoke-Node 'Ajouter un répertoire de mods…'
+    Select-NativePath $watch
+    Confirm-Status 'Later'
+    Confirm-Status 'Inactive'
+    Assert-Absent (Join-Path $game 'res\watched.bin')
+    Write-Output 'OK: stopping and restarting directory tracking restores a removed mod without installing it'
     # A manually copied file matches the mod before the manager activates it.
     Write-Fixture (Join-Path $game 'res\watched.bin') 'later'
     Toggle-Node 'Later'
@@ -281,8 +308,11 @@ try {
     if ((Find-Node 'Installer').Current.IsEnabled -or (Find-Node 'Désinstaller').Current.IsEnabled) { throw 'Actions should require checked mods' }
     Write-Fixture (Join-Path $watch 'Later\files\res\watched.bin') 'startup version'
     Restart-Manager
+    Confirm-Status 'Actualiser le catalogue'
+    if (Child-ByName $root $watch) { throw 'Local directory shown under GitHub' }
     Invoke-Node 'Mods locaux'
     Confirm-Status $game
+    Confirm-Status $watch
     Confirm-Status 'Later'
     Confirm-Status 'Actif dans le gestionnaire'
     Confirm-Status 'Mods mis à jour : Later'

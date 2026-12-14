@@ -279,8 +279,12 @@ fn trash(ui: &mut Ui, area: Rect, french: bool, github: bool, active: bool) -> b
         },
     );
     let button = ui.put(area, egui::Button::new("").frame_when_inactive(false));
+    trash_icon(ui, button, label)
+}
+
+fn trash_icon(ui: &Ui, button: egui::Response, label: &str) -> bool {
     button.widget_info(|| WidgetInfo::labeled(WidgetType::Button, ui.is_enabled(), label));
-    let c = area.center();
+    let c = button.rect.center();
     let color = if button.hovered() {
         ui.visuals().error_fg_color
     } else {
@@ -309,6 +313,84 @@ fn trash(ui: &mut Ui, area: Rect, french: bool, github: bool, active: bool) -> b
 }
 
 impl ModManagerApp {
+    fn directory_list(&mut self, ui: &mut Ui, enabled: bool, action: &mut Option<MainAction>) {
+        let t = |text| tr(self.french, text);
+        let title = t(("Watched directories", "Répertoires suivis"));
+        let count = self.watched.len();
+        let label = format!("{title} ({count})");
+        ui.horizontal(|ui| {
+            let button = ui.add(
+                egui::Button::new(egui::RichText::new(format!("     {label}")).strong())
+                    .frame_when_inactive(false),
+            );
+            button.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, &label));
+            let center = button.rect.left_center() + vec2(8., 0.);
+            let points = if self.show_watched {
+                [vec2(-4., -2.), vec2(0., 2.), vec2(4., -2.)]
+            } else {
+                [vec2(-2., -4.), vec2(2., 0.), vec2(-2., 4.)]
+            };
+            ui.painter().add(egui::Shape::line(
+                points.map(|v| center + v).to_vec(),
+                Stroke::new(1.5, ui.visuals().text_color()),
+            ));
+            if button.clicked() {
+                self.show_watched = !self.show_watched;
+            }
+        });
+        if !self.show_watched {
+            return;
+        }
+        if count == 0 {
+            ui.weak(t(("No directories added.", "Aucun répertoire ajouté.")));
+            return;
+        }
+        let height = (ui.available_height() * 0.25).clamp(24.0, 76.0);
+        egui::ScrollArea::vertical()
+            .id_salt("watched-directories")
+            .max_height(height)
+            .auto_shrink([false, true])
+            .show(ui, |ui| {
+                for (path, available) in &self.watched {
+                    let text = path.display().to_string();
+                    ui.horizontal(|ui| {
+                        let button = egui::Button::new(t(("Copy", "Copier"))).small();
+                        if ui
+                            .add(button)
+                            .on_hover_text(t(("Copy full path", "Copier le chemin complet")))
+                            .clicked()
+                        {
+                            ui.ctx().copy_text(text.clone());
+                        }
+                        let button = ui.add_enabled(
+                            enabled,
+                            egui::Button::new("")
+                                .min_size(vec2(24., 20.))
+                                .frame_when_inactive(false),
+                        );
+                        if trash_icon(
+                            ui,
+                            button,
+                            t((
+                                "Stop watching this directory…",
+                                "Arrêter le suivi de ce répertoire…",
+                            )),
+                        ) {
+                            *action = Some(MainAction::Unwatch(path.clone()));
+                        }
+                        if !available {
+                            ui.colored_label(
+                                ui.visuals().warn_fg_color,
+                                t(("Unavailable", "Inaccessible")),
+                            );
+                        }
+                        ui.add(egui::Label::new(&text).truncate())
+                            .on_hover_text(&text);
+                    });
+                }
+            });
+    }
+
     pub(super) fn mod_list(&mut self, ui: &mut Ui, enabled: bool) -> Option<MainAction> {
         let french = self.french;
         let t = |text| tr(french, text);
@@ -368,15 +450,27 @@ impl ModManagerApp {
                 });
             }
         });
+        if !github && self.installation.is_some() {
+            ui.separator();
+            self.directory_list(ui, enabled, &mut action);
+        }
         if github && let Some(error) = &self.catalog_error {
+            let message = if error.contains("403") || error.contains("429") {
+                t((
+                    "GitHub access limited. Showing saved catalog. Refresh later.",
+                    "Accès GitHub limité. Catalogue enregistré affiché. Réessayez plus tard.",
+                ))
+            } else {
+                t((
+                    "GitHub unavailable. Showing saved catalog. Refresh later.",
+                    "GitHub indisponible. Catalogue enregistré affiché. Réessayez plus tard.",
+                ))
+            };
             ui.add(
-                egui::Label::new(
-                    egui::RichText::new(format!("GitHub : {error}"))
-                        .color(ui.visuals().error_fg_color),
-                )
-                .truncate(),
+                egui::Label::new(egui::RichText::new(message).color(ui.visuals().warn_fg_color))
+                    .truncate(),
             )
-            .on_hover_text(error);
+            .on_hover_text(format!("{message}\n{error}"));
         }
         ui.add_space(4.0);
         let widths = self.columns.header(ui, github, french);
@@ -522,7 +616,8 @@ impl ModManagerApp {
                         }
                     } else if managed
                         && !active
-                        && row.pack.is_none_or(|p| row.revision == Some(&p.revision))
+                        && (self.catalog_error.is_some()
+                            || row.pack.is_none_or(|p| row.revision == Some(&p.revision)))
                     {
                         if ui
                             .put(button, egui::Button::new(t(("Install", "Installer"))))
@@ -537,6 +632,9 @@ impl ModManagerApp {
                             next.insert(name.to_owned());
                             action = Some(MainAction::SetActive(next));
                         }
+                    } else if managed && self.catalog_error.is_some() {
+                        // A saved revision can be older than the installed one.
+                        ui.put(button, egui::Label::new(t(("Installed", "Installé"))));
                     } else if let Some(pack) = row.pack {
                         if row.revision == Some(&pack.revision) {
                             ui.put(button, egui::Label::new(t(("Up to date", "À jour"))));

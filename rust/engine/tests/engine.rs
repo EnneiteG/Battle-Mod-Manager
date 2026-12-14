@@ -528,6 +528,50 @@ fn watched_catalog_never_installs_or_readds_removed_mods() {
 }
 
 #[test]
+fn unwatch_resets_only_that_directory_even_when_offline() {
+    let lib = TestLibrary::new();
+    let mut manager = lib.open();
+    let parent = lib.tmp.path().join("watched");
+    let other = lib.tmp.path().join("other");
+    put(parent.join("Active/files/one"), b"active");
+    put(parent.join("Hidden/files/two"), b"folder");
+    put(other.join("Ignored/files/three"), b"other");
+    put(other.join("Kept/files/five"), b"kept");
+    put(parent.join("Inactive/files/six"), b"inactive");
+    let archive = lib.zip("Pack.zip", &[("four", b"zip")], CompressionMethod::Stored);
+    fs::rename(archive, parent.join("Pack.zip")).unwrap();
+    manager.watch(&parent).unwrap();
+    manager.watch(&other).unwrap();
+    manager.scan_repositories().unwrap();
+    manager.apply(["Active"]).unwrap();
+    for name in ["Hidden", "Ignored"] {
+        manager.remove(name).unwrap();
+    }
+    let offline = lib.tmp.path().join("offline");
+    fs::rename(&parent, &offline).unwrap();
+    manager.unwatch(&parent).unwrap();
+    assert!(!manager.state().mods.contains_key("Inactive"));
+    assert!(!manager.state().mods.contains_key("Pack"));
+    assert!(manager.state().mods.contains_key("Kept"));
+    drop(manager);
+    fs::rename(&offline, &parent).unwrap();
+    let mut manager = lib.open();
+    let scan = manager.refresh_repositories().unwrap();
+    assert_eq!(scan.watched_directories, [other]);
+    assert!(scan.added.is_empty());
+    assert_eq!(manager.state().active, ["Active"]);
+    assert_eq!(fs::read(lib.game.join("one")).unwrap(), b"active");
+    manager.watch(&parent).unwrap();
+    let mut added = manager.scan_repositories().unwrap().added;
+    added.sort();
+    assert_eq!(added, ["Hidden", "Inactive", "Pack"]);
+    assert_eq!(manager.state().active, ["Active"]);
+    assert!(!lib.game.join("two").exists());
+    assert!(!lib.game.join("four").exists());
+    assert!(manager.scan_repositories().unwrap().added.is_empty());
+}
+
+#[test]
 fn refresh_prunes_only_absent_inactive_mods_and_rediscovers_returning_sources() {
     let library = TestLibrary::new();
     let mut manager = library.open();
@@ -549,10 +593,13 @@ fn refresh_prunes_only_absent_inactive_mods_and_rediscovers_returning_sources() 
     let offline = parent.with_file_name("offline");
     fs::rename(&parent, &offline).unwrap();
     let scan = manager.refresh_repositories().unwrap();
+    assert_eq!(scan.watched_directories, [parent.clone()]);
     assert!(scan.removed.is_empty());
     assert_eq!(scan.errors.len(), 1);
     fs::create_dir(&parent).unwrap();
-    assert!(manager.scan_repositories().unwrap().removed.is_empty());
+    let scan = manager.scan_repositories().unwrap();
+    assert_eq!(scan.watched_directories, [parent.clone()]);
+    assert!(scan.removed.is_empty());
     let scan = manager.refresh_repositories().unwrap();
     assert_eq!(scan.removed, ["Gone"]);
     assert_eq!(scan.missing_active, ["Active".to_string()].into());

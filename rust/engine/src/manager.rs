@@ -62,6 +62,8 @@ pub struct Manager {
 
 #[derive(Debug, Default)]
 pub struct ScanResult {
+    /// Watched parents, including empty and temporarily inaccessible directories.
+    pub watched_directories: Vec<PathBuf>,
     pub added: Vec<String>,
     pub updated: Vec<String>,
     pub removed: Vec<String>,
@@ -340,6 +342,32 @@ impl Manager {
         Ok(())
     }
 
+    /// Forget the directory and its seen entries, even if it is now offline.
+    /// Use the saved key, without resolving or touching the source directory.
+    pub fn unwatch(&mut self, parent: &Path) -> Result<()> {
+        let profile = self.profile.clone();
+        let _operation = profile.operation();
+        self.check_current()?;
+        let file = self.path("repositories.json")?;
+        let mut repositories: Repositories = fs::json(&file)?.unwrap_or_default();
+        let key = text(parent)?;
+        let Some(seen) = repositories.remove(key) else { return Ok(()) };
+        let directory = casefold(key);
+        let mut state = self.state.clone();
+        state.mods.retain(|name, spec| {
+            state.active.contains(name) || spec.github_revision().is_some()
+                || !spec.import_source().and_then(Path::parent).and_then(Path::to_str)
+                    .is_some_and(|source| casefold(source) == directory)
+        });
+        fs::save(&file, &repositories)?;
+        if state.mods.len() != self.state.mods.len() && let Err(error) = self.commit(state) {
+            repositories.insert(key.to_owned(), seen);
+            fs::save(&file, &repositories)?;
+            return Err(error);
+        }
+        Ok(())
+    }
+
     pub fn scan_repositories(&mut self) -> Result<ScanResult> {
         self.scan(false)
     }
@@ -362,6 +390,7 @@ impl Manager {
             .filter_map(|spec| spec.import_source.as_deref().map(casefold)).collect();
         for (dirname, seen) in &mut repositories {
             let parent = Path::new(dirname);
+            result.watched_directories.push(parent.to_owned());
             let children = match self.repository_children(parent) {
                 Ok(children) => children,
                 Err(error) => {
