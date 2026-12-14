@@ -1491,6 +1491,8 @@ dependencies = [
  "num-traits",
  "png",
  "tiff",
+ "zune-core",
+ "zune-jpeg",
 ]
 
 [[package]]
@@ -2297,9 +2299,10 @@ dependencies = [
 
 [[package]]
 name = "powerbattle-gui"
-version = "0.1.8"
+version = "0.1.9"
 dependencies = [
  "eframe",
+ "image",
  "powerbattle-engine",
  "rfd",
  "semver",

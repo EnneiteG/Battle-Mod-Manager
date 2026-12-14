@@ -488,6 +488,21 @@ fn declarative_patches_compose_and_preserve_original_bytes() {
 }
 
 #[test]
+fn documentation_is_excluded_from_folder_and_wrapped_zip_payloads() {
+    let lib = TestLibrary::new();
+    let manager = lib.open();
+    let folder = lib.pack("Info", &[("README.md", b"english"), ("README.fr.md", b"fr"),
+        ("previews/example.jpg", b"preview"), ("res/sample.bin", b"payload")]);
+    let zip = lib.zip("Info.zip", &[("Info/README.md", b"english"), ("Info/README.fr.md", b"fr"),
+        ("Info/previews/example.jpg", b"preview"), ("Info/res/sample.bin", b"payload")], CompressionMethod::Stored);
+    for path in [folder, zip] {
+        let preview = manager.preview(&path, None).unwrap();
+        assert_eq!(preview.spec.targets().collect::<Vec<_>>(), ["res/sample.bin"]);
+        assert!(preview.spec.import_source().is_some());
+    }
+}
+
+#[test]
 fn watched_catalog_never_installs_or_readds_removed_mods() {
     let library = TestLibrary::new();
     let mut manager = library.open();

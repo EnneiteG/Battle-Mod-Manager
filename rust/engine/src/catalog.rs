@@ -35,6 +35,10 @@ pub struct ModSpec {
 }
 
 impl ModSpec {
+    pub fn import_source(&self) -> Option<&std::path::Path> {
+        self.import_source.as_deref().map(std::path::Path::new)
+    }
+
     pub fn github_revision(&self) -> Option<&str> {
         self.github_tree.as_deref()
     }

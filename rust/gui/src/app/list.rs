@@ -65,10 +65,21 @@ fn rows<'a>(tab: Tab, installation: Option<&'a Installation>, packs: &'a [Pack])
     let mut entries = BTreeMap::new();
     if tab == Tab::Github {
         for pack in packs {
+            // A renamed catalog folder must not create a second download or
+            // lose the active state of a mod registered under the old name.
+            let title = super::catalog_title(&pack.name);
+            let key = if title == super::SABER_NAME
+                && installation.is_some_and(|i| {
+                    i.mods.contains_key(super::OLD_SABER_NAME) && !i.mods.contains_key(title)
+                }) {
+                super::OLD_SABER_NAME
+            } else {
+                title
+            };
             entries.insert(
-                pack.name.as_str(),
+                key,
                 Row {
-                    name: &pack.name,
+                    name: key,
                     pack: Some(pack),
                     revision: None,
                     local: false,
@@ -140,7 +151,11 @@ impl Columns {
     fn header(&mut self, ui: &mut Ui, github: bool, french: bool) -> [f32; 4] {
         let t = |text| tr(french, text);
         let width = ui.available_width() - ui.spacing().scroll.bar_width - 5.0;
-        let widths = self.widths(width, github);
+        let widths = if width < 370.0 {
+            [width - 160.0, 0.0, 0.0, 160.0]
+        } else {
+            self.widths(width, github && width >= 454.0)
+        };
         let (_, rect) = ui.allocate_space(vec2(width, 26.0));
         ui.painter()
             .rect_filled(rect, 4.0, ui.visuals().faint_bg_color);
@@ -170,7 +185,7 @@ impl Columns {
                 egui::TextStyle::Button.resolve(ui.style()),
                 ui.visuals().strong_text_color(),
             );
-            if i == 0 {
+            if i == 0 || widths[2] == 0.0 {
                 continue;
             }
             let x = area.left() - 6.0;
@@ -192,7 +207,7 @@ impl Columns {
                 *self = Self::default();
             } else if drag.dragged() {
                 // Change only the two adjoining columns, even at their limits.
-                let prev = if i == 2 && !github { 0 } else { i - 1 };
+                let prev = if i == 2 && widths[1] == 0.0 { 0 } else { i - 1 };
                 let delta = drag
                     .drag_delta()
                     .x
@@ -200,7 +215,7 @@ impl Columns {
                 let mut w = widths;
                 w[prev] += delta;
                 w[i] -= delta;
-                if github {
+                if widths[1] > 0.0 {
                     self.size = w[1];
                 }
                 self.active = w[2];
@@ -301,13 +316,24 @@ impl ModManagerApp {
         let mut action = None;
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().interact_size.y = 25.0;
-            if ui.selectable_label(github, "GitHub").clicked() { action = Some(MainAction::Switch(Tab::Github)); }
-            if ui.selectable_label(!github, t(("Local mods", "Mods locaux"))).clicked() {
+            if ui.selectable_label(github, "GitHub").clicked() {
+                action = Some(MainAction::Switch(Tab::Github));
+            }
+            if ui
+                .selectable_label(!github, t(("Local mods", "Mods locaux")))
+                .clicked()
+            {
                 action = Some(MainAction::Switch(Tab::Local));
             }
             ui.separator();
             if github {
-                if ui.add_enabled(self.request.is_none(), egui::Button::new(t(("Refresh catalog", "Actualiser le catalogue")))).clicked() {
+                if ui
+                    .add_enabled(
+                        self.request.is_none(),
+                        egui::Button::new(t(("Refresh catalog", "Actualiser le catalogue"))),
+                    )
+                    .clicked()
+                {
                     action = Some(MainAction::Catalog);
                 }
                 if self.request.is_some() {
@@ -316,13 +342,27 @@ impl ModManagerApp {
                 }
             } else {
                 ui.add_enabled_ui(enabled, |ui| {
-                    if ui.button(t(("Add a mod…", "Ajouter un mod…"))).clicked() { action = Some(MainAction::Add); }
-                    if ui.button(t(("Add mod directory…", "Ajouter un répertoire de mods…")))
-                        .on_hover_text(t(("Watch this folder for new mods.", "Détecter les nouveaux mods dans ce dossier."))).clicked() {
+                    if ui.button(t(("Add a mod…", "Ajouter un mod…"))).clicked() {
+                        action = Some(MainAction::Add);
+                    }
+                    if ui
+                        .button(t(("Add mod directory…", "Ajouter un répertoire de mods…")))
+                        .on_hover_text(t((
+                            "Watch this folder for new mods.",
+                            "Détecter les nouveaux mods dans ce dossier.",
+                        )))
+                        .clicked()
+                    {
                         action = Some(MainAction::Watch);
                     }
-                    if ui.button(t(("Refresh list", "Actualiser la liste")))
-                        .on_hover_text(t(("Reload watched folders and update active mods.", "Relire les dossiers suivis et mettre à jour les mods actifs."))).clicked() {
+                    if ui
+                        .button(t(("Refresh list", "Actualiser la liste")))
+                        .on_hover_text(t((
+                            "Reload watched folders and update active mods.",
+                            "Relire les dossiers suivis et mettre à jour les mods actifs.",
+                        )))
+                        .clicked()
+                    {
                         action = Some(MainAction::Refresh);
                     }
                 });
@@ -368,7 +408,10 @@ impl ModManagerApp {
                     let mut line =
                         ui.new_child(egui::UiBuilder::new().id_salt(name).max_rect(rect));
                     let ui = &mut line;
-                    if index % 2 == 1 {
+                    if self.details.as_ref().is_some_and(|d| d.name == name) {
+                        ui.painter()
+                            .rect_filled(rect, 4.0, ui.visuals().selection.bg_fill);
+                    } else if index % 2 == 1 {
                         ui.painter()
                             .rect_filled(rect, 0.0, ui.visuals().faint_bg_color);
                     }
@@ -396,8 +439,11 @@ impl ModManagerApp {
                     name_ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
                     if managed {
                         let mut checked = self.selected.contains(name);
-                        let r =
-                            name_ui.add_enabled(enabled, egui::Checkbox::new(&mut checked, name));
+                        let r = name_ui
+                            .add_enabled(enabled, egui::Checkbox::without_text(&mut checked));
+                        r.widget_info(|| {
+                            WidgetInfo::selected(WidgetType::Checkbox, enabled, checked, name)
+                        });
                         if r.changed() {
                             changed = true;
                             if checked {
@@ -406,16 +452,31 @@ impl ModManagerApp {
                                 self.selected.remove(name);
                             }
                         }
-                        r.on_hover_text(name);
+                        r.on_hover_text(t((
+                            "Select for installation or removal",
+                            "Sélectionner pour installer ou désinstaller",
+                        )));
                     } else {
                         name_ui.add_space(
-                            name_ui.spacing().icon_width + name_ui.spacing().icon_spacing,
+                            name_ui.spacing().icon_width + name_ui.spacing().item_spacing.x,
                         );
-                        name_ui
-                            .add(egui::Label::new(name).truncate())
-                            .on_hover_text(name);
                     }
-                    if let Some(pack) = row.pack {
+                    let title = if github {
+                        super::catalog_title(name)
+                    } else {
+                        name
+                    };
+                    let link = name_ui
+                        .add(egui::Label::new(title).truncate().sense(Sense::click()))
+                        .on_hover_cursor(egui::CursorIcon::PointingHand)
+                        .on_hover_text(title);
+                    link.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, title));
+                    if link.clicked() {
+                        action = Some(MainAction::Details(name.to_owned()));
+                    }
+                    if widths[1] > 0.0
+                        && let Some(pack) = row.pack
+                    {
                         let size = if pack.size < 1048576 {
                             format!("{} KiB", pack.size.div_ceil(1024))
                         } else {
@@ -423,7 +484,9 @@ impl ModManagerApp {
                         };
                         ui.put(cell(rect, widths, 1), egui::Label::new(size));
                     }
-                    status(ui, cell(rect, widths, 2), active, french);
+                    if widths[2] > 0.0 {
+                        status(ui, cell(rect, widths, 2), active, french);
+                    }
                     let actions = cell(rect, widths, 3);
                     let bin = Rect::from_center_size(
                         actions.right_center() - vec2(14., 0.),
@@ -502,7 +565,9 @@ impl ModManagerApp {
                                 )))
                                 .clicked()
                             {
-                                action = Some(MainAction::Download(pack.clone()));
+                                let mut download = pack.clone();
+                                download.name = name.to_owned();
+                                action = Some(MainAction::Download(download));
                             }
                         }
                     }

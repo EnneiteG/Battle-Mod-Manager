@@ -47,10 +47,12 @@ struct Entry {
 #[derive(Clone)]
 pub struct Pack {
     pub name: String,
+    folder: String,
     pub revision: String,
     pub size: u64,
     commit: String,
     files: Vec<Entry>,
+    docs: BTreeMap<String, Entry>,
 }
 
 // Fetching the index never needs the game profile lock. A slow or unreachable
@@ -137,14 +139,19 @@ fn index(commit: &str, data: Tree) -> Result<Vec<Pack>> {
                 e.path.clone(),
                 Pack {
                     name: e.path.clone(),
+                    folder: e.path.clone(),
                     revision: e.sha.clone(),
                     commit: commit.into(),
                     files: vec![],
+                    docs: BTreeMap::new(),
                     size: 0,
                 },
             );
         }
     }
+    // Hash only installable root entries, in Git tree order. Adding a README
+    // shouldn't trigger an update for players who already have the same mod.
+    let mut roots = BTreeMap::<String, Vec<u8>>::new();
     for mut e in data.tree {
         let Some((name, path)) = e.path.split_once('/') else {
             continue;
@@ -152,6 +159,22 @@ fn index(commit: &str, data: Tree) -> Result<Vec<Pack>> {
         let Some(pack) = packs.get_mut(name) else {
             continue;
         };
+        if matches!(path, "README.md" | "README.fr.md") || path.starts_with("previews/") {
+            if matches!(e.mode.as_str(), "100644" | "100755") && oid(&e.sha)
+                && e.size.is_some_and(|s| s <= 4 * 1024 * 1024) {
+                let key = path.to_owned();
+                e.path.clone_from(&key);
+                pack.docs.insert(key, e);
+            }
+            continue;
+        }
+        if matches!(path, "res" | "files" | "powerbattle-patch.json") && oid(&e.sha) {
+            let root = roots.entry(name.into()).or_default();
+            root.extend(format!("{} {path}\0", e.mode.trim_start_matches('0')).as_bytes());
+            for i in (0..40).step_by(2) {
+                root.push(u8::from_str_radix(&e.sha[i..i+2],16)?);
+            }
+        }
         if e.mode == "040000"
             || !(path == "powerbattle-patch.json"
                 || path.starts_with("files/")
@@ -176,6 +199,12 @@ fn index(commit: &str, data: Tree) -> Result<Vec<Pack>> {
         e.path = path.into();
         pack.files.push(e);
     }
+    for (name, root) in roots {
+        let mut hash = Sha1::new();
+        hash.update(format!("tree {}\0", root.len()));
+        hash.update(root);
+        packs.get_mut(&name).unwrap().revision = format!("{:x}", hash.finalize());
+    }
     Ok(packs
         .into_values()
         .filter(|p| !p.files.is_empty())
@@ -183,6 +212,12 @@ fn index(commit: &str, data: Tree) -> Result<Vec<Pack>> {
 }
 
 impl Pack {
+    pub fn document(&self, path: &str, limit: u64) -> Result<Option<Vec<u8>>> {
+        let Some(file) = self.docs.get(path) else { return Ok(None) };
+        if file.size.unwrap() > limit { return Err("File too large / Fichier trop volumineux".into()); }
+        self.bytes(file, "").map(Some)
+    }
+
     pub fn count(&self) -> usize {
         self.files.len()
     }
@@ -197,7 +232,7 @@ impl Pack {
             ))?;
             url.path_segments_mut()
                 .unwrap()
-                .push(&self.name)
+                .push(&self.folder)
                 .extend(file.path.split('/'));
             https_get(url.as_str(), size.max(1), 90, None, None, "")?
         } else {
@@ -271,6 +306,22 @@ mod tests {
             {"mode":"100644", "path":"docs/about.md","sha":id,"size":12},
             {"mode":mode,"path":path,"sha":id,"size":12}]}))
         .unwrap()
+    }
+
+    #[test]
+    fn adding_documentation_preserves_the_original_git_revision_and_size() {
+        let mut data = tree("Pack/res/example", "100644");
+        data.tree.push(Entry { path: "Pack/res".into(), mode: "040000".into(),
+            sha: "cf802dccc11de121e60576da29f317ead5d4a859".into(), size: None });
+        for path in ["Pack/README.fr.md", "Pack/README.md", "Pack/previews/example.png"] {
+            data.tree.push(Entry { path: path.into(), mode: "100644".into(),
+                sha: "2".repeat(40), size: Some(123) });
+        }
+        let packs = index("test", data).unwrap();
+        let pack = &packs[0];
+        assert_eq!(pack.revision, "9d34a8ff34a2529aee25a7cf0c9ec33fbb1ed80a");
+        assert_eq!(pack.docs.len(), 3);
+        assert_eq!((pack.count(), pack.size), (1, 12));
     }
 
     #[test]

@@ -66,6 +66,14 @@ Faites glisser les séparateurs de l’en-tête pour ajuster les colonnes. Un do
 
 Le catalogue public est accessible sans compte GitHub.
 
+## Consulter la fiche d’un mod
+
+Cliquez sur son nom dans **GitHub** ou **Mods locaux**. Le volet de droite est redimensionnable. Cliquez sur une image pour l’agrandir. Seule la case à cocher sélectionne le mod pour une installation ou une désinstallation.
+
+À partir de la version 0.1.9, ajoutez `README.md` et éventuellement `README.fr.md` à la racine du dossier ou du ZIP, à côté de `res/` ou `files/`. Le gestionnaire lit la langue choisie, puis l’autre si nécessaire. Pour les mods locaux, gardez la source accessible. Les fiches du catalogue GitHub sont consultables avant téléchargement ; une copie intégrée des fiches connues sert de secours.
+
+Le volet reconnaît les titres `#`, sous-titres `##`, listes `-` et images sur leurs propres lignes. Exemple : `![Salle du Conseil](previews/conseil.jpg)`. Placez jusqu’à quatre images PNG ou JPEG directement dans `previews/` (4 Mio par image, 4096 pixels par côté maximum). Les README (UTF-8, 128 Kio maximum) et `previews/` à la racine ne sont pas installés dans le jeu.
+
 ## Mettre à jour le gestionnaire
 
 La version installée apparaît en bas à droite. Au lancement, le gestionnaire

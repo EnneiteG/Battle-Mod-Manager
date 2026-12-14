@@ -59,6 +59,14 @@ Drag header dividers to resize columns. Double-click to reset the widths. Hover 
 
 The public catalog requires no GitHub account.
 
+## Mod details
+
+Click a name under **GitHub** or **Local mods** to open a resizable panel on the right. Click an image to enlarge it. Only the checkbox selects a mod for installation or removal.
+
+Starting with 0.1.9, put `README.md` and optionally `README.fr.md` at the root of the folder or ZIP alongside `res/` or `files/`. The manager prefers your selected language and falls back to the other. Keep local sources accessible. GitHub details are available before downloading the mod, with bundled copies of known entries as a fallback.
+
+The panel supports `#` headings, `##` subheadings, `-` bullets and images on their own lines, e.g. `![Council chamber](previews/council.jpg)`. Place up to four PNG or JPEG files directly in `previews/` (4 MiB each, up to 4096 pixels per side). Root README files (UTF-8, up to 128 KiB) and `previews/` are excluded from installation.
+
 ## Update the manager
 
 The installed version is shown in the bottom-right corner. On startup the

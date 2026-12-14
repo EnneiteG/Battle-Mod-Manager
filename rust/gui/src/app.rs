@@ -13,6 +13,14 @@ use crate::updates::{self, Available, Check};
 use crate::online::{CatalogRequest, Pack, Progress};
 
 mod list;
+mod details;
+
+const OLD_SABER_NAME: &str = "Gameplay - Palette des sabres";
+const SABER_NAME: &str = "Gameplay - Saber Color Selection";
+
+fn catalog_title(name: &str) -> &str {
+    if name == OLD_SABER_NAME { SABER_NAME } else { name }
+}
 use list::{Columns, Tab};
 
 const SCAN_INTERVAL: Duration = Duration::from_secs(5);
@@ -151,6 +159,7 @@ enum Dialog {
 }
 
 enum MainAction {
+    Details(String),
     Catalog,
     Download(Pack),
     Switch(Tab),
@@ -188,6 +197,7 @@ pub struct ModManagerApp {
     restarting: bool,
     tab: Tab,
     columns: Columns,
+    details: Option<details::Panel>,
     request: Option<CatalogRequest>,
     catalog: Option<Vec<Pack>>,
     catalog_error: Option<String>,
@@ -212,6 +222,7 @@ impl ModManagerApp {
             restarting: false,
             tab: Tab::Github,
             columns: Columns::default(),
+            details: None,
             request: Some(CatalogRequest::start(ctx.clone())),
             catalog: None,
             catalog_error: None,
@@ -235,7 +246,13 @@ impl ModManagerApp {
         if let Some(result) = self.request.as_ref().and_then(CatalogRequest::take) {
             self.request = None;
             match result {
-                Ok(packs) => { self.catalog = Some(packs); self.catalog_error = None; }
+                Ok(packs) => {
+                    self.catalog = Some(packs);
+                    self.catalog_error = None;
+                    if self.tab == Tab::Github && let Some(panel) = &self.details {
+                        self.handle_details(ctx, panel.name.clone());
+                    }
+                }
                 Err(error) => self.catalog_error = Some(error),
             }
         }
@@ -281,6 +298,7 @@ impl ModManagerApp {
                 }
             }
             Outcome::Opened(saved, scan) => {
+                self.details = None;
                 self.selected.clear();
                 self.missing_sources.clear();
                 self.finish_refresh(scan, true);
@@ -307,7 +325,12 @@ impl ModManagerApp {
                     }
                 }
             }
-            Outcome::Registered(update) => self.status = Status::Registered(update),
+            Outcome::Registered(update) => {
+                if update && let Some(panel) = &self.details {
+                    self.handle_details(ctx, panel.name.clone());
+                }
+                self.status = Status::Registered(update);
+            }
             Outcome::Applied(files) => {
                 self.selected.clear();
                 if let Some(manager) = self.backend.as_ref().and_then(Backend::manager) {
@@ -367,6 +390,10 @@ impl ModManagerApp {
                     (name.clone(), spec.github_revision().map(str::to_owned))).collect(),
                 active: manager.state().active.iter().cloned().collect(),
             });
+            if self.tab == Tab::Local && let Some(panel) = &self.details
+                && !self.installation.as_ref().is_some_and(|i| i.mods.contains_key(&panel.name)) {
+                self.details = None;
+            }
             self.conflicts = backend
                 .manager()
                 .zip(self.installation.as_ref())
@@ -551,6 +578,11 @@ impl ModManagerApp {
             ui.add_space(3.0);
         });
 
+        if let Some(panel) = &mut self.details {
+            if panel.show(ctx, self.french) {
+                self.details = None;
+            }
+        }
         egui::CentralPanel::default().show(ctx, |ui| {
             if let Some(list_action) = self.mod_list(ui, can_manage_mods) {
                 action = Some(list_action);
@@ -559,15 +591,31 @@ impl ModManagerApp {
         action
     }
 
+    fn handle_details(&mut self, ctx: &egui::Context, name: String) {
+        let source = if self.tab == Tab::Github {
+            let pack = self.catalog.as_ref().and_then(|packs| packs.iter()
+                .find(|p| catalog_title(&p.name) == catalog_title(&name)));
+            details::Source::Github(pack.cloned())
+        } else {
+            let path = self.backend.as_ref().and_then(Backend::manager)
+                .and_then(|m| m.state().mods.get(&name))
+                .and_then(|spec| spec.import_source()).map(Path::to_owned);
+            details::Source::Local(path)
+        };
+        self.details = Some(details::Panel::open(ctx, name, source, self.french));
+    }
+
     fn handle(&mut self, ctx: &egui::Context, frame: &eframe::Frame, action: MainAction) {
         let t = |text| tr(self.french, text);
         match action {
+            MainAction::Details(name) => self.handle_details(ctx, name),
             MainAction::Catalog => {
                 self.catalog_error = None;
                 self.request = Some(CatalogRequest::start(ctx.clone()));
             }
             MainAction::Switch(tab) => {
                 if self.tab != tab {
+                    self.details = None;
                     self.tab = tab;
                     self.selected.clear();
                     if let Some(m) = self.backend.as_ref().and_then(Backend::manager) {

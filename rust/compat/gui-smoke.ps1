@@ -108,6 +108,16 @@ function Toggle-Node($name) {
     $node.GetCurrentPattern([Windows.Automation.TogglePattern]::Pattern).Toggle()
 }
 
+function Open-Details($name) {
+    $button = Wait-Until "details for $name" {
+        $script:root.FindAll([Windows.Automation.TreeScope]::Descendants,
+            [Windows.Automation.PropertyCondition]::new(
+                [Windows.Automation.AutomationElement]::NameProperty, $name
+            )) | Where-Object { $_.Current.ControlType -eq [Windows.Automation.ControlType]::Button } | Select-Object -First 1
+    }
+    $button.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
+}
+
 function Select-NativePath($path) {
     $dialog = Wait-Until "Windows file picker" {
         $script:root.FindFirst(
@@ -167,11 +177,13 @@ if ($HelpersOnly) { return }
 Write-Fixture $shared 'vanilla'
 Write-Fixture (Join-Path $alpha 'files\res\shared.bin') 'alpha-v1'
 Write-Fixture (Join-Path $alpha 'files\res\extra.bin') 'alpha-only'
+Write-Fixture (Join-Path $alpha 'README.fr.md') '# Alpha FR'
+Write-Fixture (Join-Path $rival 'README.md') '# Rival ZIP'
 Write-Fixture (Join-Path $update 'files\res\shared.bin') 'alpha-v2'
 Write-Fixture (Join-Path $rival 'files\res\shared.bin') 'rival'
 [IO.Directory]::CreateDirectory((Join-Path $game 'alternate')) | Out-Null
 [IO.Directory]::CreateDirectory($watch) | Out-Null
-Compress-Archive -LiteralPath (Join-Path $rival 'files') -DestinationPath $rivalZip
+Compress-Archive -LiteralPath $rival -DestinationPath $rivalZip
 
 try {
     $process = Start-Manager
@@ -194,6 +206,10 @@ try {
     Confirm-Status 'Mod ajouté à la liste. Cochez-le puis cliquez sur Installer.'
     Assert-Content $shared 'vanilla'
     Assert-Absent $extra
+    Open-Details 'Alpha'
+    Confirm-Status 'Alpha FR'
+    if ((Find-Node 'Installer').Current.IsEnabled) { throw 'Opening details selected the mod' }
+    Invoke-Node 'Fermer la fiche'
     Toggle-Node 'Alpha'
     Confirm-Status 'Inactif dans le gestionnaire'
     Invoke-Node 'Retirer de la liste…'
@@ -216,6 +232,9 @@ try {
     Select-NativePath $game
     Confirm-Status 'Remplacement — res/shared.bin'
     Invoke-Node 'Ajouter à la liste'
+    Open-Details 'Rival'
+    Confirm-Status 'Rival ZIP'
+    Invoke-Node 'Fermer la fiche'
     Toggle-Node 'Rival'
     Confirm-Status 'Ces mods ne peuvent pas être installés ensemble :'
     Confirm-Status 'res/shared.bin : Alpha / Rival'

@@ -94,7 +94,17 @@ impl Manager {
             .ok()
             .filter(|path| path.is_dir());
         let payload = files.as_deref().unwrap_or(folder);
-        let paths = pack_files(payload, &manifest_path)?;
+        let mut paths = pack_files(payload, &manifest_path)?;
+        // Documentation belongs to the pack, never to the game. Keep files/
+        // and nested resource paths literal even when they contain a README.
+        if files.is_none() {
+            paths.retain(|p| {
+                let rel = p.strip_prefix(folder).unwrap();
+                !rel.as_os_str().eq_ignore_ascii_case("README.md")
+                    && !rel.as_os_str().eq_ignore_ascii_case("README.fr.md")
+                    && !first_part(rel).eq_ignore_ascii_case("previews")
+            });
+        }
         let (payload, inferred, paths) = if files.is_none() && manifest.is_none() {
             infer_payload(self.root(), folder, paths)?
         } else {
@@ -382,14 +392,16 @@ fn extract_zip(source: &Path, folder: &Path) -> Result<()> {
         if expanded > MAX_UNCOMPRESSED_ZIP_BYTES {
             return Err(zip_limit());
         }
-        let rel = relative(raw.name().trim_end_matches('/'))?;
+        // Windows PowerShell Compress-Archive can use backslashes even for
+        // explicit directory entries in a wrapped mod.
+        let rel = relative(raw.name().trim_end_matches(['/', '\\']))?;
         if !seen.insert(casefold(&rel)) || raw.is_symlink() || raw.name_raw().contains(&0) {
             return Err(invalid(
                 format!("Linked or duplicate ZIP path: {rel}"),
                 format!("Lien ou chemin dupliqué dans le ZIP : {rel}"),
             ));
         }
-        let directory = raw.name().ends_with('/');
+        let directory = raw.name().ends_with(['/', '\\']);
         let path = fs::path_at(folder, &rel, directory)?;
         if directory {
             create_dir_all(&path).at(&path)?;
