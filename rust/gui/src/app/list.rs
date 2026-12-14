@@ -1,5 +1,5 @@
 use super::{Backend, Installation, MainAction, ModManagerApp, Pack, tr};
-use eframe::egui::{self, Align, Layout, Rect, Sense, Stroke, Ui, WidgetInfo, WidgetType, vec2};
+use eframe::egui::{self, Align, Layout, Rect, Role, Sense, Stroke, Ui, WidgetInfo, vec2};
 use std::collections::BTreeMap;
 
 #[cfg(test)]
@@ -18,8 +18,8 @@ mod tests {
                 events,
                 ..Default::default()
             };
-            let _ = ctx.run(input, |ctx| {
-                egui::CentralPanel::default().show(ctx, |ui| {
+            let _ = ctx.run_ui(input, |root| {
+                egui::CentralPanel::default().show(root, |ui| {
                     let origin = ui.cursor().min;
                     let widths = columns.header(ui, true, true);
                     result = (widths, origin + vec2(widths[0], 12.0));
@@ -46,7 +46,7 @@ mod tests {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) enum Tab {
     Github,
     Local,
@@ -191,7 +191,7 @@ impl Columns {
             let x = area.left() - 6.0;
             let grip = Rect::from_center_size(egui::pos2(x, rect.center().y), vec2(10.0, 24.0));
             let drag = ui
-                .interact(grip, ui.id().with(("resize", i)), Sense::click_and_drag())
+                .interact(grip, ui.scope_id().with(("resize", i)), Sense::click_and_drag())
                 .on_hover_cursor(egui::CursorIcon::ResizeHorizontal)
                 .on_hover_text(t((
                     "Drag to resize · Double-click to reset",
@@ -242,7 +242,7 @@ fn status(ui: &mut Ui, area: Rect, active: bool, french: bool) {
         },
     );
     let r = ui.allocate_rect(area, Sense::hover());
-    r.widget_info(|| WidgetInfo::labeled(WidgetType::Label, true, text));
+    r.widget_info(|| WidgetInfo::labeled(Role::Label, true, text));
     r.on_hover_text(text);
     let p = ui.painter();
     let c = area.center();
@@ -259,10 +259,10 @@ fn status(ui: &mut Ui, area: Rect, active: bool, french: bool) {
                 c + vec2(-1.0, 3.0),
                 c + vec2(4.0, -3.0),
             ],
-            Stroke::new(1.7, ui.visuals().panel_fill),
+            Stroke::new(1.7_f32, ui.visuals().panel_fill),
         ));
     } else {
-        p.circle_stroke(c, 6.5, Stroke::new(1.3, ui.visuals().weak_text_color()));
+        p.circle_stroke(c, 6.5, Stroke::new(1.3_f32, ui.visuals().weak_text_color()));
     }
 }
 
@@ -283,14 +283,14 @@ fn trash(ui: &mut Ui, area: Rect, french: bool, github: bool, active: bool) -> b
 }
 
 fn trash_icon(ui: &Ui, button: egui::Response, label: &str) -> bool {
-    button.widget_info(|| WidgetInfo::labeled(WidgetType::Button, ui.is_enabled(), label));
+    button.widget_info(|| WidgetInfo::labeled(Role::Button, ui.is_enabled(), label));
     let c = button.rect.center();
     let color = if button.hovered() {
         ui.visuals().error_fg_color
     } else {
         ui.visuals().text_color()
     };
-    let stroke = Stroke::new(1.35, color);
+    let stroke = Stroke::new(1.35_f32, color);
     for (a, b) in [
         ((-6., -4.), (6., -4.)),
         ((-2., -6.), (2., -6.)),
@@ -323,7 +323,7 @@ impl ModManagerApp {
                 egui::Button::new(egui::RichText::new(format!("     {label}")).strong())
                     .frame_when_inactive(false),
             );
-            button.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, &label));
+            button.widget_info(|| WidgetInfo::labeled(Role::Button, true, &label));
             let center = button.rect.left_center() + vec2(8., 0.);
             let points = if self.show_watched {
                 [vec2(-4., -2.), vec2(0., 2.), vec2(4., -2.)]
@@ -332,7 +332,7 @@ impl ModManagerApp {
             };
             ui.painter().add(egui::Shape::line(
                 points.map(|v| center + v).to_vec(),
-                Stroke::new(1.5, ui.visuals().text_color()),
+                Stroke::new(1.5_f32, ui.visuals().text_color()),
             ));
             if button.clicked() {
                 self.show_watched = !self.show_watched;
@@ -440,12 +440,15 @@ impl ModManagerApp {
                     if ui
                         .button(t(("Refresh list", "Actualiser la liste")))
                         .on_hover_text(t((
-                            "Reload watched folders and update active mods.",
-                            "Relire les dossiers suivis et mettre à jour les mods actifs.",
+                            "Check watched folders and review available updates.",
+                            "Relire les dossiers suivis et examiner les mises à jour.",
                         )))
                         .clicked()
                     {
                         action = Some(MainAction::Refresh);
+                    }
+                    if ui.button(t(("Clean storage…", "Nettoyer le stockage…"))).clicked() {
+                        action = Some(MainAction::Clean);
                     }
                 });
             }
@@ -536,7 +539,7 @@ impl ModManagerApp {
                         let r = name_ui
                             .add_enabled(enabled, egui::Checkbox::without_text(&mut checked));
                         r.widget_info(|| {
-                            WidgetInfo::selected(WidgetType::Checkbox, enabled, checked, name)
+                            WidgetInfo::selected(Role::CheckBox, enabled, checked, name)
                         });
                         if r.changed() {
                             changed = true;
@@ -564,7 +567,7 @@ impl ModManagerApp {
                         .add(egui::Label::new(title).truncate().sense(Sense::click()))
                         .on_hover_cursor(egui::CursorIcon::PointingHand)
                         .on_hover_text(title);
-                    link.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, title));
+                    link.widget_info(|| WidgetInfo::labeled(Role::Button, true, title));
                     if link.clicked() {
                         action = Some(MainAction::Details(name.to_owned()));
                     }

@@ -17,6 +17,8 @@ pub enum SelectionChange {
 }
 
 pub enum Job {
+    Clean,
+    Approve(std::collections::BTreeMap<String, ModSpec>),
     DownloadGithub(crate::online::Pack, crate::online::Progress, egui::Context),
     SaveGithub(String, ModSpec, String),
     InstallGithub(String, ModSpec, String),
@@ -35,6 +37,8 @@ pub enum Job {
 }
 
 pub enum Outcome {
+    Cleaned(u64),
+    Approved(Vec<String>),
     GithubPreview(String, std::result::Result<Preview, String>),
     Downloaded(String),
     Started {
@@ -101,6 +105,14 @@ impl Backend {
             Job::InstallGithub(name, spec, revision) => self.installation().install_github_mod(&name, spec, &revision)
                 .map(Outcome::Applied)
                 .unwrap_or_else(failed(("Cannot install catalog mod", "Installation du mod du catalogue impossible"))),
+            Job::Clean => self.profile().clean_unused().map(Outcome::Cleaned)
+                .unwrap_or_else(failed(("Cleanup failed", "Échec du nettoyage"))),
+            Job::Approve(updates) => {
+                let updated = updates.keys().cloned().collect();
+                self.installation().approve_updates(updates)
+                    .map(|()| Outcome::Approved(updated))
+                    .unwrap_or_else(failed(("Cannot apply updates", "Mises à jour impossibles")))
+            }
             Job::Start => {
                 let result = Profile::open_default().and_then(|profile| {
                     let prefs = profile.preferences()?;

@@ -185,11 +185,16 @@ pub(crate) fn path_at(root: &Path, name: &str, directory: bool) -> Result<PathBu
 }
 
 pub(crate) fn json<T: DeserializeOwned>(path: &Path) -> Result<Option<T>> {
-    let bytes = match fs::read(path) {
-        Ok(bytes) => bytes,
+    json_limit(path, 256 * 1024 * 1024)
+}
+
+pub(crate) fn json_limit<T: DeserializeOwned>(path: &Path, limit: u64) -> Result<Option<T>> {
+    let file = match File::open(path) {
+        Ok(file) => file,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(error).at(path),
     };
+    let bytes = bounded(file, path, limit)?;
     serde_json::from_slice(&bytes)
         .map(Some)
         .map_err(|source| Error::Json {
@@ -198,11 +203,44 @@ pub(crate) fn json<T: DeserializeOwned>(path: &Path) -> Result<Option<T>> {
         })
 }
 
+pub(crate) fn bounded(file: File, path: &Path, limit: u64) -> Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    if file.metadata().at(path)?.len() <= limit {
+        file.take(limit + 1).read_to_end(&mut bytes).at(path)?;
+        if bytes.len() as u64 <= limit { return Ok(bytes); }
+    }
+    Err(invalid(format!("File too large: {}", path.display()), format!("Fichier trop volumineux : {}", path.display())))
+}
+
+#[cfg(windows)]
+pub(crate) fn space(dir: &Path, bytes: u64) -> Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    let wide: Vec<_> = dir.as_os_str().encode_wide().chain([0]).collect();
+    let mut free = 0;
+    // SAFETY: NUL-terminated path and a writable u64; other outputs are optional.
+    if unsafe { windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW(
+        wide.as_ptr(), &mut free, std::ptr::null_mut(), std::ptr::null_mut()
+    ) } == 0 {
+        return Err(io::Error::last_os_error()).at(dir);
+    }
+    if free < bytes.saturating_add(64 * 1024 * 1024) {
+        return Err(invalid(format!("Insufficient free space: {}", dir.display()),
+                           format!("Espace disque insuffisant : {}", dir.display())));
+    }
+    Ok(())
+}
+
+#[cfg(not(windows))]
+pub(crate) fn space(_: &Path, _: u64) -> Result<()> { Ok(()) }
+
 pub(crate) fn save(path: &Path, value: &impl Serialize) -> Result<()> {
     let bytes = serde_json::to_vec_pretty(value).map_err(|source| Error::Json {
         path: path.into(),
         source,
     })?;
+    if bytes.len() > 256 * 1024 * 1024 {
+        return Err(invalid("Profile file too large.", "Fichier de profil trop volumineux."));
+    }
     let mut file = stage(path)?;
     file.write_all(&bytes).at(path)?;
     persist(file, path)

@@ -75,6 +75,54 @@ impl Profile {
         &self.0.home
     }
 
+    /// Run only between operations, with no outstanding previews. Objects are
+    /// shared by all installations. Finish marking before deleting anything.
+    pub fn clean_unused(&self) -> Result<u64> {
+        let _operation = self.operation();
+        let mut keep = std::collections::BTreeSet::new();
+        let installs = fs::path_at(self.home(), "installations", true)?;
+        if !installs.try_exists().at(&installs)? { return Ok(0); }
+        for entry in std::fs::read_dir(&installs).at(&installs)? {
+            let dir = entry.at(&installs)?.path();
+            let key = fs::text(Path::new(dir.file_name().unwrap()))?;
+            crate::catalog::object_id(key)?;
+            let dir = fs::path_at(&installs, key, true)?;
+            let pending = fs::path_at(&dir, "pending.json", false)?;
+            if pending.try_exists().at(&pending)? {
+                return Err(fs::invalid("Recovery pending. Cleanup cancelled.",
+                    "Restauration en attente. Nettoyage annulé."));
+            }
+            let file = fs::path_at(&dir, "state.json", false)?;
+            let Some(state) = fs::json::<crate::State>(&file)? else {
+                // Watching an empty directory may be the only operation so far.
+                if std::fs::read_dir(&dir).at(&dir)?.all(|e| e.is_ok_and(|e| e.file_name() == "repositories.json")) {
+                    continue;
+                }
+                return Err(fs::invalid("Incomplete installation. Cleanup cancelled.",
+                    "Installation incomplète. Nettoyage annulé."));
+            };
+            for hash in state.base.values().flatten().chain(state.last.values())
+                .chain(state.mods.values().flat_map(|m| m.files.values())) {
+                crate::catalog::object_id(hash)?;
+                keep.insert(hash.clone());
+            }
+        }
+        let objects = fs::path_at(self.home(), "objects", true)?;
+        if !objects.try_exists().at(&objects)? { return Ok(0); }
+        let mut freed = 0;
+        for entry in std::fs::read_dir(&objects).at(&objects)? {
+            let entry = entry.at(&objects)?;
+            let name = entry.file_name();
+            let Some(hash) = name.to_str() else { continue };
+            if crate::catalog::object_id(hash).is_err() || keep.contains(hash) { continue; }
+            let file = fs::path_at(&objects, hash, false)?;
+            let size = std::fs::symlink_metadata(&file).at(&file)?.len();
+            fs::remove(&file)?;
+            freed += size;
+        }
+        Ok(freed)
+    }
+
     pub fn manager(&self, root: impl AsRef<Path>) -> Result<Manager> {
         Manager::from_profile(self.clone(), root.as_ref())
     }

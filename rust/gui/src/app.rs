@@ -5,7 +5,7 @@ use std::{
 };
 
 use eframe::egui;
-use powerbattle_engine::{Conflict, Preview, PreviewKind, Result, ScanResult};
+use powerbattle_engine::{Conflict, ModSpec, Preview, PreviewKind, Result, ScanResult};
 use rfd::FileDialog;
 
 use crate::work::{Backend, Job, Outcome, Pending, SelectionChange, Text};
@@ -46,6 +46,8 @@ enum Status {
     Watching(PathBuf),
     Unwatched(PathBuf),
     Scanned(Result<ScanResult>),
+    Cleaned(u64),
+    Deferred,
 }
 
 impl Status {
@@ -65,6 +67,8 @@ impl Status {
                 "Mod ajouté à la liste. Cochez-le puis cliquez sur Installer.",
             )).to_owned(),
             Self::Registered(true) => t(("Mod updated.", "Mod mis à jour.")).to_owned(),
+            Self::Deferred => t(("Updates deferred. Refresh the list to review them again.",
+                "Mises à jour reportées. Actualisez la liste pour les revoir.")).to_owned(),
             Self::Downloaded(name) => format!("{name} — {}", t((
                 "Downloaded. Click Install when ready.",
                 "Téléchargé. Cliquez sur Installer quand vous êtes prêt.",
@@ -97,6 +101,8 @@ impl Status {
                 path.display()
             ),
             Self::Unwatched(path) => format!("{} {}", t(("No longer watching:", "Suivi arrêté :")), path.display()),
+            Self::Cleaned(bytes) => format!("{} {:.2} {}", t(("Freed:", "Espace libéré :")),
+                *bytes as f64 / 1048576., t(("MiB", "Mio"))),
             Self::Scanned(Ok(scan)) => {
                 if scan.added.is_empty() && scan.updated.is_empty() && scan.removed.is_empty() && scan.errors.is_empty() {
                     ui.label(t(("The list is up to date.", "La liste est à jour.")));
@@ -157,6 +163,9 @@ enum Dialog {
     Notice(Text, String),
     ChooseSource { update: Option<String> },
     Review(Box<Review>),
+    Clean,
+    LocalUpdates(BTreeMap<String, ModSpec>),
+    Sensitive(BTreeSet<String>, Vec<String>),
     Unwatch(PathBuf),
     Remove(String),
 }
@@ -173,6 +182,7 @@ enum MainAction {
     Watch,
     Unwatch(PathBuf),
     Refresh,
+    Clean,
     SetActive(BTreeSet<String>),
     Update(String),
     Remove(String),
@@ -341,6 +351,13 @@ impl ModManagerApp {
                     }
                 }
             }
+            Outcome::Cleaned(bytes) => self.status = Status::Cleaned(bytes),
+            Outcome::Approved(updated) => {
+                if let Some(panel) = &self.details {
+                    self.handle_details(ctx, panel.name.clone());
+                }
+                self.status = Status::Scanned(Ok(ScanResult { updated, ..Default::default() }));
+            }
             Outcome::Registered(update) => {
                 if update && let Some(panel) = &self.details {
                     self.handle_details(ctx, panel.name.clone());
@@ -436,10 +453,13 @@ impl ModManagerApp {
         }).collect();
     }
 
-    fn finish_refresh(&mut self, scan: Result<ScanResult>, opening: bool) {
-        if let Ok(scan) = &scan {
+    fn finish_refresh(&mut self, mut scan: Result<ScanResult>, opening: bool) {
+        if let Ok(scan) = &mut scan {
             self.update_watched(scan);
             self.missing_sources.clone_from(&scan.missing_active);
+            if !scan.proposals.is_empty() {
+                self.dialog = Some(Dialog::LocalUpdates(std::mem::take(&mut scan.proposals)));
+            }
             if opening && scan.added.is_empty() && scan.updated.is_empty()
                 && scan.removed.is_empty() && scan.errors.is_empty() {
                 self.status = Status::Opened;
@@ -515,7 +535,7 @@ impl ModManagerApp {
         }
     }
 
-    fn main_panel(&mut self, ctx: &egui::Context) -> Option<MainAction> {
+    fn main_panel(&mut self, root: &mut egui::Ui) -> Option<MainAction> {
         let t = |text| tr(self.french, text);
         let manager = self.backend.as_ref().and_then(Backend::manager);
         let installation = self.installation.as_ref();
@@ -524,7 +544,7 @@ impl ModManagerApp {
         let can_manage_mods = no_dialog && manager.is_some();
         let mut action = None;
 
-        egui::TopBottomPanel::top("installation").show(ctx, |ui| {
+        egui::Panel::top("installation").show(root, |ui| {
             ui.add_space(6.0);
             ui.horizontal_wrapped(|ui| {
                 ui.heading("Battle Mod Manager");
@@ -565,7 +585,7 @@ impl ModManagerApp {
             ui.add_space(4.0);
         });
 
-        egui::TopBottomPanel::bottom("actions").show(ctx, |ui| {
+        egui::Panel::bottom("actions").show(root, |ui| {
             ui.add_space(3.0);
             if !self.conflicts.is_empty() {
                 ui.colored_label(ui.visuals().error_fg_color, t((
@@ -615,11 +635,11 @@ impl ModManagerApp {
         });
 
         if let Some(panel) = &mut self.details {
-            if panel.show(ctx, self.french) {
+            if panel.show(root, self.french) {
                 self.details = None;
             }
         }
-        egui::CentralPanel::default().show(ctx, |ui| {
+        egui::CentralPanel::default().show(root, |ui| {
             if let Some(list_action) = self.mod_list(ui, can_manage_mods) {
                 action = Some(list_action);
             }
@@ -681,6 +701,7 @@ impl ModManagerApp {
             }
             MainAction::Add => self.dialog = Some(Dialog::ChooseSource { update: None }),
             MainAction::Refresh => self.start(ctx, Job::Refresh),
+            MainAction::Clean => self.dialog = Some(Dialog::Clean),
             MainAction::Unwatch(path) => self.dialog = Some(Dialog::Unwatch(path)),
             MainAction::Watch => {
                 if let Some(path) = FileDialog::new()
@@ -694,7 +715,21 @@ impl ModManagerApp {
                     self.start(ctx, Job::Watch(path));
                 }
             }
-            MainAction::SetActive(mods) => self.start(ctx, Job::Change(SelectionChange::Apply(mods), BTreeSet::new())),
+            MainAction::SetActive(mods) => {
+                let Some(manager) = self.backend.as_ref().and_then(Backend::manager) else { return };
+                let state = manager.state();
+                let mut sensitive = Vec::new();
+                for name in mods.iter().filter(|n| !state.active.contains(n)) {
+                    if let Some(spec) = state.mods.get(name) {
+                        sensitive.extend(spec.sensitive_targets().map(|p| format!("{name} — {p}")));
+                    }
+                }
+                if sensitive.is_empty() {
+                    self.start(ctx, Job::Change(SelectionChange::Apply(mods), BTreeSet::new()));
+                } else {
+                    self.dialog = Some(Dialog::Sensitive(mods, sensitive));
+                }
+            }
             MainAction::Update(name) => self.dialog = Some(Dialog::ChooseSource { update: Some(name) }),
             MainAction::Remove(name) => self.dialog = Some(Dialog::Remove(name)),
         }
@@ -713,9 +748,57 @@ impl ModManagerApp {
         let mut pick_target = false;
         let mut job = None;
 
-        egui::Modal::new(egui::Id::new("manager-dialog")).show(ctx, |ui| {
+        egui::Modal::new(egui::Id::unique("manager-dialog")).show(ctx, |ui| {
             ui.set_width((ctx.content_rect().width() - 70.0).clamp(360.0, 670.0));
             match &mut dialog {
+                Dialog::Clean => {
+                    ui.heading(t(("Clean storage?", "Nettoyer le stockage ?")));
+                    ui.label(t(("Remove unused cached files across all installations. Registered mods, backups and source folders are kept.",
+                        "Supprimer les fichiers inutilisés du cache de toutes les installations. Les mods enregistrés, sauvegardes et dossiers sources sont conservés.")));
+                    ui.horizontal(|ui| {
+                        close = ui.button(t(CANCEL)).clicked();
+                        if ui.button(t(("Clean", "Nettoyer"))).clicked() {
+                            job = Some(Job::Clean);
+                            close = true;
+                        }
+                    });
+                }
+                Dialog::Sensitive(mods, targets) => {
+                    ui.heading(t(("Local executable content", "Contenu exécutable local")));
+                    warn_code(ui, french);
+                    egui::ScrollArea::vertical().max_height(220.).show(ui, |ui| {
+                        for item in targets.iter() { ui.label(item); }
+                    });
+                    ui.horizontal(|ui| {
+                        close = ui.button(t(CANCEL)).clicked();
+                        if ui.button(t(("Install anyway", "Installer quand même"))).clicked() {
+                            job = Some(Job::Change(SelectionChange::Apply(std::mem::take(mods)), BTreeSet::new()));
+                            close = true;
+                        }
+                    });
+                }
+                Dialog::LocalUpdates(updates) => {
+                    ui.heading(t(("Local updates available", "Mises à jour locales disponibles")));
+                    ui.label(t(("Close the game before applying. Cancel to keep current versions and sources.",
+                        "Fermez le jeu avant de continuer. Annuler conserve les versions et sources actuelles.")));
+                    if updates.values().any(|s| s.sensitive_targets().next().is_some()) { warn_code(ui, french); }
+                    egui::ScrollArea::vertical().max_height(250.).show(ui, |ui| {
+                        for (name, spec) in updates.iter() {
+                            ui.strong(name);
+                            let old = manager.and_then(|m| m.state().mods.get(name));
+                            show_source(ui, french, old, spec);
+                            for path in spec.sensitive_targets() { ui.label(path); }
+                        }
+                    });
+                    ui.horizontal(|ui| {
+                        close = ui.button(t(CANCEL)).clicked();
+                        if close { self.status = Status::Deferred; }
+                        if ui.button(t(("Apply updates", "Appliquer les mises à jour"))).clicked() {
+                            job = Some(Job::Approve(std::mem::take(updates)));
+                            close = true;
+                        }
+                    });
+                }
                 Dialog::FetchPack(name, count, progress) => {
                     ui.heading(name.as_str());
                     ui.label(t(("Downloading and verifying files…", "Téléchargement et vérification des fichiers…")));
@@ -823,6 +906,10 @@ impl ModManagerApp {
                             } else {
                                 None
                             };
+                            if review.update {
+                                show_source(ui, french, old, &preview.spec);
+                                if preview.spec.sensitive_targets().next().is_some() { warn_code(ui, french); }
+                            }
                             show_preview(ui, french, manager.root(), preview, old);
                         }
                         if review.update && manager.state().active.contains(&review.name) {
@@ -969,7 +1056,8 @@ impl ModManagerApp {
 }
 
 impl eframe::App for ModManagerApp {
-    fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        let ctx = &ui.ctx().clone();
         self.collect(ctx);
         if self.restarting {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
@@ -979,7 +1067,7 @@ impl eframe::App for ModManagerApp {
         if self.pending.is_some() && ctx.input(|input| input.viewport().close_requested()) {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
         }
-        let action = self.main_panel(ctx);
+        let action = self.main_panel(ui);
         if self.dialog.is_some() {
             self.show_dialog(ctx, frame);
         } else if let Some(action) = action {
@@ -993,6 +1081,24 @@ impl eframe::App for ModManagerApp {
             }
         }
     }
+}
+
+fn warn_code(ui: &mut egui::Ui, french: bool) {
+    ui.colored_label(ui.visuals().warn_fg_color, tr(french, (
+        "This local selection adds or changes executable code or scripts. Continue only if you trust the source.",
+        "Cette sélection locale ajoute ou modifie du code exécutable ou des scripts. Continuez uniquement si la source est fiable.",
+    )));
+}
+
+fn show_source(ui: &mut egui::Ui, french: bool, old: Option<&ModSpec>, next: &ModSpec) {
+    let previous = old.and_then(ModSpec::import_source);
+    if previous != next.import_source() {
+        let from = previous.map(|p| p.display().to_string())
+            .unwrap_or_else(|| tr(french, ("Unknown", "Inconnue")).into());
+        ui.colored_label(ui.visuals().warn_fg_color, format!("{} {from}",
+            tr(french, ("Source changed. Previous:", "Source modifiée. Ancienne source :"))));
+    }
+    if let Some(path) = next.import_source() { ui.label(format!("Source : {}", path.display())); }
 }
 
 fn destination(root: &Path, path: &Path) -> Option<String> {

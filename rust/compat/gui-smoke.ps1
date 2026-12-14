@@ -100,7 +100,15 @@ function Invoke-Node($name) {
         $candidate = Child-ByName $script:root $name
         if ($candidate -and $candidate.Current.IsEnabled) { $candidate }
     }
-    $node.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
+    # AccessKit exposes selectable buttons (including tabs) as toggles.
+    $pattern = $null
+    if ($node.TryGetCurrentPattern([Windows.Automation.InvokePattern]::Pattern, [ref]$pattern)) {
+        $pattern.Invoke()
+    } elseif ($node.TryGetCurrentPattern([Windows.Automation.TogglePattern]::Pattern, [ref]$pattern)) {
+        $pattern.Toggle()
+    } else {
+        throw "Cannot activate control: $name"
+    }
 }
 
 function Toggle-Node($name) {
@@ -308,6 +316,9 @@ try {
     if ((Find-Node 'Installer').Current.IsEnabled -or (Find-Node 'Désinstaller').Current.IsEnabled) { throw 'Actions should require checked mods' }
     Write-Fixture (Join-Path $watch 'Later\files\res\watched.bin') 'startup version'
     Restart-Manager
+    Confirm-Status 'Mises à jour locales disponibles'
+    Assert-Content (Join-Path $game 'res\watched.bin') 'later'
+    Invoke-Node 'Annuler'
     Confirm-Status 'Actualiser le catalogue'
     if (Child-ByName $root $watch) { throw 'Local directory shown under GitHub' }
     Invoke-Node 'Mods locaux'
@@ -315,10 +326,13 @@ try {
     Confirm-Status $watch
     Confirm-Status 'Later'
     Confirm-Status 'Actif dans le gestionnaire'
+    Invoke-Node 'Actualiser la liste'
+    Invoke-Node 'Appliquer les mises à jour'
     Confirm-Status 'Mods mis à jour : Later'
     Assert-Content (Join-Path $game 'res\watched.bin') 'startup version'
     Write-Fixture (Join-Path $watch 'Later\files\res\watched.bin') 'refresh version'
     Invoke-Node 'Actualiser la liste'
+    Invoke-Node 'Appliquer les mises à jour'
     Wait-Until 'installed bytes refreshed' { [IO.File]::ReadAllText((Join-Path $game 'res\watched.bin')) -eq 'refresh version' } | Out-Null
     Move-Item -LiteralPath (Join-Path $watch 'Later') -Destination (Join-Path $workspace 'Archived Later')
     Invoke-Node 'Actualiser la liste'
@@ -348,6 +362,22 @@ try {
     Invoke-Node 'Conserver les modifications et désinstaller'
     Confirm-Status 'Inactif dans le gestionnaire'
     Assert-Content $shared 'manual edit'
+    Write-Fixture (Join-Path $watch 'LocalCode\files\sample.DLL') 'inert fixture'
+    Confirm-Status 'LocalCode'
+    Toggle-Node 'LocalCode'
+    Invoke-Node 'Installer'
+    Confirm-Status 'Contenu exécutable local'
+    Confirm-Status 'LocalCode — sample.dll'
+    Invoke-Node 'Annuler'
+    Assert-Absent (Join-Path $game 'sample.dll')
+    Invoke-Node 'Nettoyer le stockage…'
+    Invoke-Node 'Nettoyer'
+    Wait-Until 'cleanup complete' { $root.FindAll([Windows.Automation.TreeScope]::Descendants, [Windows.Automation.Condition]::TrueCondition) | Where-Object { $_.Current.Name -like 'Espace libéré :*' } } | Out-Null
+    Invoke-Node 'Installer'
+    Invoke-Node 'Installer quand même'
+    Confirm-Status 'Actif dans le gestionnaire'
+    Assert-Content (Join-Path $game 'sample.dll') 'inert fixture'
+    Write-Output 'OK: local code warning, cancellation, cache cleanup and explicit installation'
     Invoke-Node 'Langue'
     Invoke-Node 'English'
     Confirm-Status 'Local mods'

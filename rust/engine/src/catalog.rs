@@ -35,6 +35,15 @@ pub struct ModSpec {
 }
 
 impl ModSpec {
+    pub fn sensitive_targets(&self) -> impl Iterator<Item = &str> {
+        self.targets().filter(|path| self.github_revision().is_none() && matches!(
+            path.rsplit('.').next(),
+            Some("exe" | "dll" | "asi" | "com" | "sys" | "scr" | "ocx" | "cpl" | "msi" |
+                 "bat" | "cmd" | "ps1" | "psm1" | "vbs" | "js" | "wsf" | "hta" | "lnk" |
+                 "url" | "reg" | "jar" | "lua" | "py" | "pyd")
+        ))
+    }
+
     pub fn import_source(&self) -> Option<&std::path::Path> {
         self.import_source.as_deref().map(std::path::Path::new)
     }

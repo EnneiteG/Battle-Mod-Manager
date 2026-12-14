@@ -20,7 +20,7 @@ mod transaction;
 
 pub use catalog::{Conflict, ModSpec, Patch, State};
 pub use manager::{Manager, ScanError, ScanResult};
-pub use pack::{Preview, PreviewEntry, PreviewKind};
+pub use pack::{Preview, PreviewEntry, PreviewKind, checked_archive};
 pub use profile::{Preferences, Profile};
 
 use std::io;

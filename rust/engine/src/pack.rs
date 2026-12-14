@@ -10,8 +10,9 @@ use walkdir::WalkDir;
 use zip::{CompressionMethod, ZipArchive};
 
 const MANIFEST: &str = "powerbattle-patch.json";
-const MAX_ZIP_ENTRIES: usize = 50_000;
-const MAX_UNCOMPRESSED_ZIP_BYTES: u64 = 8 * 1024 * 1024 * 1024;
+const MAX_ENTRIES: usize = 50_000;
+const MAX_BYTES: u64 = 1024 * 1024 * 1024;
+const MAX_MANIFEST: u64 = 8 * 1024 * 1024;
 const MAX_LZMA_DICTIONARY_BYTES: u32 = 128 * 1024 * 1024;
 
 #[derive(Debug, Clone)]
@@ -83,7 +84,7 @@ impl Manager {
         previous: Option<&ModSpec>,
     ) -> Result<Preview> {
         let manifest_path = fs::path_at(folder, MANIFEST, false)?;
-        let manifest = fs::json::<Manifest>(&manifest_path)?;
+        let manifest = fs::json_limit::<Manifest>(&manifest_path, MAX_MANIFEST)?;
         if manifest
             .as_ref()
             .is_some_and(|manifest| manifest.format != 1)
@@ -94,7 +95,8 @@ impl Manager {
             .ok()
             .filter(|path| path.is_dir());
         let payload = files.as_deref().unwrap_or(folder);
-        let mut paths = pack_files(payload, &manifest_path)?;
+        let (mut paths, total) = pack_files(payload, &manifest_path)?;
+        fs::space(self.profile.home(), total)?;
         // Documentation belongs to the pack, never to the game. Keep files/
         // and nested resource paths literal even when they contain a README.
         if files.is_none() {
@@ -141,6 +143,7 @@ impl Manager {
         };
         let mut spec = ModSpec::default();
         let mut kinds = BTreeMap::new();
+        let mut remaining = total;
         for path in paths {
             let suffix = path
                 .strip_prefix(&payload)
@@ -155,7 +158,7 @@ impl Manager {
             if kinds.insert(rel.clone(), kind).is_some() {
                 return Err(duplicate(&rel));
             }
-            spec.files.insert(rel, self.store_file(&path)?);
+            spec.files.insert(rel, self.store_limited(&path, &mut remaining)?);
         }
         if let Some(manifest) = manifest {
             for (path, patch) in manifest.targets {
@@ -190,10 +193,12 @@ fn basename(path: &Path) -> Result<&str> {
         .ok_or_else(|| fs::unsafe_path(path))
 }
 
-fn pack_files(payload: &Path, manifest: &Path) -> Result<Vec<PathBuf>> {
+fn pack_files(payload: &Path, manifest: &Path) -> Result<(Vec<PathBuf>, u64)> {
     let manifest = fs::normcase(manifest)?;
     let mut paths = Vec::new();
-    for entry in WalkDir::new(payload).min_depth(1).sort_by_file_name() {
+    let mut total = 0u64;
+    for (index, entry) in WalkDir::new(payload).min_depth(1).into_iter().enumerate() {
+        if index >= MAX_ENTRIES { return Err(pack_limit()); }
         let entry = entry.map_err(|error| {
             let path = error.path().unwrap_or(payload).to_path_buf();
             Error::Io {
@@ -206,10 +211,13 @@ fn pack_files(payload: &Path, manifest: &Path) -> Result<Vec<PathBuf>> {
             return Err(fs::unsafe_path(entry.path()));
         }
         if meta.is_file() && fs::normcase(entry.path())? != manifest {
+            total = total.saturating_add(meta.len());
+            if total > MAX_BYTES { return Err(pack_limit()); }
             paths.push(entry.into_path());
         }
     }
-    Ok(paths)
+    paths.sort();
+    Ok((paths, total))
 }
 
 fn infer_payload(
@@ -343,12 +351,17 @@ fn zip_error(path: &Path, error: impl std::fmt::Display) -> Error {
     )
 }
 
-fn zip_limit() -> Error {
-    invalid("ZIP archive too large.", "Archive ZIP trop volumineuse.")
+fn pack_limit() -> Error {
+    invalid("Mod exceeds import limits (1 GiB, 50,000 entries).", "Limites d’import dépassées (1 Gio, 50 000 entrées).")
 }
 
-fn extract_zip(source: &Path, folder: &Path) -> Result<()> {
+/// Validate the actual directory before building a ZIP index, even when
+/// reopening a local archive just to display documentation.
+pub fn checked_archive(source: &Path) -> Result<(File, usize, u64)> {
     let file = File::open(source).at(source)?;
+    if file.metadata().at(source)?.len() > MAX_BYTES + 64 * 1024 * 1024 {
+        return Err(pack_limit());
+    }
     let mut buffer = vec![0; rawzip::RECOMMENDED_BUFFER_SIZE];
     let directory = rawzip::ZipArchive::from_file(file.try_clone().at(source)?, &mut buffer)
         .map_err(|error| zip_error(source, error))?;
@@ -364,11 +377,17 @@ fn extract_zip(source: &Path, folder: &Path) -> Result<()> {
         count += 1;
         total = total
             .checked_add(entry.uncompressed_size_hint())
-            .ok_or_else(zip_limit)?;
-        if count > MAX_ZIP_ENTRIES || total > MAX_UNCOMPRESSED_ZIP_BYTES {
-            return Err(zip_limit());
+            .ok_or_else(pack_limit)?;
+        if count > MAX_ENTRIES || total > MAX_BYTES {
+            return Err(pack_limit());
         }
     }
+    Ok((file, count, total))
+}
+
+fn extract_zip(source: &Path, folder: &Path) -> Result<()> {
+    let (file, count, total) = checked_archive(source)?;
+    fs::space(folder, total)?;
     let mut archive =
         ZipArchive::new(BufReader::new(file)).map_err(|error| zip_error(source, error))?;
     if archive.len() != count
@@ -388,20 +407,21 @@ fn extract_zip(source: &Path, folder: &Path) -> Result<()> {
             .by_index_raw(index)
             .map_err(|error| zip_error(source, error))?;
         let size = raw.size();
-        expanded = u64::checked_add(expanded, size).ok_or_else(zip_limit)?;
-        if expanded > MAX_UNCOMPRESSED_ZIP_BYTES {
-            return Err(zip_limit());
+        expanded = u64::checked_add(expanded, size).ok_or_else(pack_limit)?;
+        if expanded > total {
+            return Err(pack_limit());
         }
         // Windows PowerShell Compress-Archive can use backslashes even for
         // explicit directory entries in a wrapped mod.
-        let rel = relative(raw.name().trim_end_matches(['/', '\\']))?;
+        let name = raw.name().map_err(|error| zip_error(source, error))?;
+        let rel = relative(name.trim_end_matches(['/', '\\']))?;
         if !seen.insert(casefold(&rel)) || raw.is_symlink() || raw.name_raw().contains(&0) {
             return Err(invalid(
                 format!("Linked or duplicate ZIP path: {rel}"),
                 format!("Lien ou chemin dupliqué dans le ZIP : {rel}"),
             ));
         }
-        let directory = raw.name().ends_with(['/', '\\']);
+        let directory = name.ends_with(['/', '\\']);
         let path = fs::path_at(folder, &rel, directory)?;
         if directory {
             create_dir_all(&path).at(&path)?;
@@ -413,7 +433,7 @@ fn extract_zip(source: &Path, folder: &Path) -> Result<()> {
             if u32::from_le_bytes([props[5], props[6], props[7], props[8]])
                 > MAX_LZMA_DICTIONARY_BYTES
             {
-                return Err(zip_limit());
+                return Err(invalid("LZMA dictionary too large.", "Dictionnaire LZMA trop volumineux."));
             }
         }
         drop(raw);

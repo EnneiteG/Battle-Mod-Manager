@@ -50,11 +50,21 @@ the other files and marks the mod inactive. **Cancel** leaves it active.
 Files still used by another active mod remain protected.
 
 At startup and on **Refresh list**, the manager reloads folders and ZIPs from
-watched directories. It updates the library files and applies updates to active
-mods in the game. New and inactive mods are not installed. If a source disappears,
+watched directories. Updates to active mods and changes of source require confirmation.
+**Cancel** keeps current versions and sources. **Refresh list** offers the changes again.
+New and inactive mods are not installed. If a source disappears,
 an inactive mod is removed from the list; an active mod can still be uninstalled
 and displays a **Warning** label with a tooltip. Entries from inaccessible
 directories are kept.
+
+Local executable, library and script targets trigger a warning before installation.
+Only verified GitHub catalog downloads are exempt, regardless of a local mod's name.
+Imports are limited to 1 GiB of content, 50,000 entries and an 8 MiB manifest.
+Windows disk space checks include a 64 MiB reserve.
+
+Under **Local mods**, **Clean storage…** removes unused objects from the shared
+cache. Backups and mods across all installations are retained. Cleanup is blocked
+while recovery is pending.
 
 ## Install from the GitHub catalog
 
@@ -99,7 +109,7 @@ for the profile scenarios described in the [validation report](BILAN-RUST.fr.md)
 
 Run these commands from the repository root in PowerShell, with the
 stable Rust MSVC x64 toolchain and Visual Studio C++ Build Tools with a Windows
-SDK. The build was tested with Rust 1.93.1. The target directory isolates the
+SDK. `rust-toolchain.toml` selects Rust 1.99.1 via rustup. The target directory isolates the
 build outputs; `crt-static` links the C runtime into the executable.
 
 ```powershell
@@ -127,6 +137,17 @@ powershell -NoProfile -File rust/compat/gui-transition.ps1 $exe $reference
 
 The scripts create isolated profiles and synthetic game directories. See
 [profile format and test procedures](rust/compat/README.md).
+
+### Pre-release dependency checks
+
+Run these checks manually before tagging. Vulnerabilities and yanked versions fail the check.
+Review maintenance warnings too, including those for other platforms.
+
+```powershell
+cargo install cargo-audit --version 0.23.0 --locked
+cargo audit --deny yanked --file rust/engine/Cargo.lock
+cargo audit --deny yanked --file rust/gui/Cargo.lock
+```
 
 ### Python reference
 

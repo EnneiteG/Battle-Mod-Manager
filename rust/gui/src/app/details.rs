@@ -22,6 +22,7 @@ mod tests {
         let mut count = 0;
         for key in archive
             .file_names()
+            .map(Result::unwrap)
             .filter(|key| key.ends_with("/README.md"))
         {
             let name = key.strip_suffix("/README.md").unwrap();
@@ -68,30 +69,38 @@ fn archived(
     limit: u64,
 ) -> Option<Vec<u8>> {
     let mut zip = ZipArchive::new(reader).ok()?;
-    let key = if let Some(name) = prefix {
-        format!("{name}/{path}")
+    let index = if let Some(name) = prefix {
+        zip.index_for_name(&format!("{name}/{path}"))?
     } else {
         // A ZIP may wrap the entire mod in one top-level directory.
-        let first = zip.file_names().next()?.replace('\\', "/");
+        let first = zip.file_names().next()?.ok()?.replace('\\', "/");
         let wrapper = first.split_once('/').map(|(dir, _)| format!("{dir}/"));
         let expected = match wrapper {
             Some(dir)
                 if zip
                     .file_names()
-                    .all(|n| n.replace('\\', "/").starts_with(&dir)) =>
+                    .all(|n| n.is_ok_and(|n| n.replace('\\', "/").starts_with(&dir))) =>
             {
                 format!("{dir}{path}")
             }
             _ => path.to_owned(),
         };
         zip.file_names()
-            .find(|n| n.replace('\\', "/").eq_ignore_ascii_case(&expected))?
-            .to_owned()
+            .position(|n| n.is_ok_and(|n| n.replace('\\', "/").eq_ignore_ascii_case(&expected)))?
     };
-    let file = zip.by_name(&key).ok()?;
-    if file.size() > limit {
+    let mut raw = zip.by_index_raw(index).ok()?;
+    if raw.size() > limit || raw.is_symlink() {
         return None;
     }
+    if raw.compression() == zip::CompressionMethod::LZMA {
+        let mut props = [0; 9];
+        raw.read_exact(&mut props).ok()?;
+        if u32::from_le_bytes(props[5..].try_into().ok()?) > 128 * 1024 * 1024 {
+            return None;
+        }
+    }
+    drop(raw);
+    let file = zip.by_index(index).ok()?;
     bounded(file, limit)
 }
 
@@ -116,7 +125,10 @@ impl Source {
                 }
                 bounded(File::open(file).ok()?, limit)
             }
-            Self::Local(Some(zip)) => archived(File::open(zip).ok()?, None, path, limit),
+            Self::Local(Some(zip)) => {
+                let (file, _, _) = powerbattle_engine::checked_archive(zip).ok()?;
+                archived(file, None, path, limit)
+            }
             Self::Local(None) => None,
         }
     }
@@ -230,7 +242,8 @@ impl Panel {
         panel
     }
 
-    pub fn show(&mut self, ctx: &egui::Context, french: bool) -> bool {
+    pub fn show(&mut self, root: &mut egui::Ui, french: bool) -> bool {
+        let ctx = &root.ctx().clone();
         let t = |s| tr(french, s);
         if self.french != french {
             *self = Self::open(ctx, self.name.clone(), self.source.clone(), french);
@@ -257,10 +270,10 @@ impl Panel {
         }
         let mut close = false;
         let max = (ctx.content_rect().width() - 320.0).clamp(235., 580.);
-        egui::SidePanel::right("mod-details")
-            .width_range(235.0..=max)
-            .default_width(310.0_f32.min(max))
-            .show(ctx, |ui| {
+        egui::Panel::right("mod-details")
+            .size_range(235.0..=max)
+            .default_size(310.0_f32.min(max))
+            .show(root, |ui| {
                 ui.horizontal(|ui| {
                     ui.strong(t(("Mod details", "Fiche du mod")));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -299,9 +312,9 @@ impl Panel {
                                             .add(
                                                 egui::Image::new(texture)
                                                     .fit_to_exact_size(
-                                                        texture.size_vec2()
+                                                        texture.resolution_vec2()
                                                             * (ui.available_width()
-                                                                / texture.size_vec2().x)
+                                                                / texture.resolution_vec2().x)
                                                                 .min(1.),
                                                     )
                                                     .corner_radius(5.)
@@ -310,7 +323,7 @@ impl Panel {
                                             .on_hover_cursor(egui::CursorIcon::ZoomIn);
                                         preview.widget_info(|| {
                                             egui::WidgetInfo::labeled(
-                                                egui::WidgetType::Button,
+                                                egui::Role::Button,
                                                 true,
                                                 format!("{} : {alt}", t(("Enlarge", "Agrandir"))),
                                             )
@@ -340,8 +353,8 @@ impl Panel {
         if let Some(index) = self.zoom
             && let (caption, Some(texture)) = &self.pictures[index]
         {
-            let modal = egui::Modal::new("preview-zoom".into()).show(ctx, |ui| {
-                let size = texture.size_vec2();
+            let modal = egui::Modal::new(egui::Id::unique("preview-zoom")).show(ctx, |ui| {
+                let size = texture.resolution_vec2();
                 let space = ctx.content_rect().size() - egui::vec2(60., 100.);
                 let scale = (space.x / size.x).min(space.y / size.y).min(1.);
                 if ui

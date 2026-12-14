@@ -57,12 +57,23 @@ listés en l’état, désinstalle les autres fichiers et rend le mod inactif.
 actif reste protégé.
 
 Au démarrage et avec **Actualiser la liste**, le gestionnaire relit les dossiers
-et les ZIP des répertoires suivis. Il actualise les fichiers de sa bibliothèque
-et applique les mises à jour des mods actifs au jeu. Les nouveaux mods et les
+et les ZIP des répertoires suivis. Les mises à jour des mods actifs et les changements
+de source demandent confirmation. **Annuler** conserve les versions et les sources
+actuelles. **Actualiser la liste** permet de revoir les propositions. Les nouveaux mods et les
 mods inactifs ne sont pas installés. Si une source disparaît, le mod inactif est
 retiré de la liste ; un mod actif reste désinstallable et porte la mention
 **Attention**. Survolez-la pour afficher l’explication. Si le répertoire suivi
 lui-même est inaccessible, ses entrées sont conservées.
+
+Une confirmation signale les exécutables, bibliothèques et scripts locaux avant
+installation. Seuls les téléchargements vérifiés du catalogue GitHub sont exemptés,
+même si un mod local porte le même nom. Limites par import : 1 Gio de contenu,
+50 000 entrées et 8 Mio pour le manifeste. Le gestionnaire vérifie l’espace libre
+sous Windows avec une marge de 64 Mio.
+
+Dans **Mods locaux**, **Nettoyer le stockage…** supprime uniquement les objets
+inutilisés du cache commun. Les sauvegardes et mods des autres installations
+sont conservés. Une restauration en attente bloque le nettoyage.
 
 ## Installer depuis le catalogue GitHub
 
@@ -110,7 +121,7 @@ nécessité aucune conversion.
 
 Depuis la racine du dépôt dans PowerShell, utilisez la chaîne Rust
 stable MSVC x64, les outils de compilation C++ de Visual Studio et un SDK
-Windows. La construction a été vérifiée avec Rust 1.93.1. Le dossier cible
+Windows. `rust-toolchain.toml` sélectionne Rust 1.99.1 via rustup. Le dossier cible
 isole les résultats ; `crt-static` lie la bibliothèque d’exécution C à
 l’exécutable.
 
@@ -139,6 +150,18 @@ powershell -NoProfile -File rust/compat/gui-transition.ps1 $exe $reference
 
 Les scripts créent des profils isolés et des dossiers de jeu fictifs.
 Voir le [format de profil et les procédures d’essai](rust/compat/README.md).
+
+### Contrôle des dépendances avant publication
+
+Exécutez ces contrôles manuellement avant de créer le tag. Les vulnérabilités et les
+versions retirées du registre font échouer le contrôle. Examinez également
+les avertissements de maintenance, y compris ceux des autres plateformes.
+
+```powershell
+cargo install cargo-audit --version 0.23.0 --locked
+cargo audit --deny yanked --file rust/engine/Cargo.lock
+cargo audit --deny yanked --file rust/gui/Cargo.lock
+```
 
 ### Référence Python
 

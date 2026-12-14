@@ -62,6 +62,7 @@ pub struct Manager {
 
 #[derive(Debug, Default)]
 pub struct ScanResult {
+    pub proposals: BTreeMap<String, ModSpec>,
     /// Watched parents, including empty and temporarily inaccessible directories.
     pub watched_directories: Vec<PathBuf>,
     pub added: Vec<String>,
@@ -458,7 +459,6 @@ impl Manager {
 
     fn refresh_contents(&mut self, inventory: &RepositoryInventory, result: &mut ScanResult) -> Result<()> {
         let mut state = self.state.clone();
-        let mut active_updates = BTreeMap::new();
         for (name, spec) in &self.state.mods {
             if result.added.contains(name) {
                 continue;
@@ -483,33 +483,41 @@ impl Manager {
                     continue;
                 }
             };
-            if spec.files != next.files || spec.patches != next.patches {
-                if state.active.contains(name) {
-                    active_updates.insert(name.clone(), next);
-                    continue;
-                }
-                result.updated.push(name.clone());
-            } else if spec.import_source.is_none() || spec.import_source == next.import_source {
-                // Merely reading an unchanged pack must not rewrite a legacy
-                // profile (including immediately after journal recovery).
+            let changed = spec.files != next.files || spec.patches != next.patches;
+            let moved = spec.import_source != next.import_source;
+            if !changed && (!moved || spec.import_source.is_none()) {
                 continue;
             }
+            if moved || state.active.contains(name) {
+                result.proposals.insert(name.clone(), next);
+                continue;
+            }
+            result.updated.push(name.clone());
             state.mods.insert(name.clone(), next);
         }
         if state != self.state {
             self.commit(state)?;
         }
-        // Plan installed mods together so shared targets can change atomically.
-        if !active_updates.is_empty() {
-            let mut state = self.state.clone();
-            let names: Vec<_> = active_updates.keys().cloned().collect();
-            state.mods.extend(active_updates);
-            match self.apply_state(state) {
-                Ok(_) => result.updated.extend(names),
-                Err(error) => result.errors.push(ScanError { source: self.root.clone(), error }),
-            }
-        }
         Ok(())
+    }
+
+    /// Apply exactly the reviewed snapshots, including shared targets, in one transaction.
+    pub fn approve_updates(&mut self, updates: BTreeMap<String, ModSpec>) -> Result<()> {
+        let profile = self.profile.clone();
+        let _operation = profile.operation();
+        self.check_current()?;
+        let mut state = self.state.clone();
+        let mut installed = false;
+        for (name, spec) in updates {
+            let old = state.mods.get(&name).ok_or_else(|| unknown_mod(&name))?;
+            if old.github_revision().is_some() || spec.github_revision().is_some() || spec.import_source().is_none() {
+                return Err(invalid("Expected a local update.", "Mise à jour locale attendue."));
+            }
+            spec.validate()?;
+            installed |= state.active.contains(&name);
+            state.mods.insert(name, spec);
+        }
+        if installed { self.apply_state(state).map(|_| ()) } else { self.commit(state) }
     }
 
     fn repository_children(&self, parent: &Path) -> Result<Vec<(PathBuf, String, String)>> {

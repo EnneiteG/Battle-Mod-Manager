@@ -3,8 +3,8 @@ use crate::fs::{self, AtPath, invalid};
 use crate::{Error, Manager, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs::{File, read, symlink_metadata};
-use std::io::Write;
+use std::fs::{File, symlink_metadata};
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use tempfile::NamedTempFile;
 
@@ -30,12 +30,22 @@ impl Manager {
     }
 
     pub(crate) fn store_file(&self, source: &Path) -> Result<String> {
+        let mut remaining = symlink_metadata(source).at(source)?.len();
+        fs::space(self.profile.home(), remaining)?;
+        self.store_limited(source, &mut remaining)
+    }
+
+    pub(crate) fn store_limited(&self, source: &Path, remaining: &mut u64) -> Result<String> {
         let meta = symlink_metadata(source).at(source)?;
         if fs::is_link(&meta) || !meta.is_file() {
             return Err(fs::unsafe_path(source));
         }
         let mut stage = fs::stage(&self.profile.path("objects/.stage")?)?;
-        let hash = fs::hash_copy(File::open(source).at(source)?, &mut stage).at(source)?;
+        let input = File::open(source).at(source)?.take(remaining.saturating_add(1));
+        let hash = fs::hash_copy(input, &mut stage).at(source)?;
+        let size = stage.as_file().metadata().at(source)?.len();
+        *remaining = remaining.checked_sub(size).ok_or_else(|| invalid(
+            "Mod grew during import.", "La taille du mod a augmenté pendant l’import."))?;
         self.save_object(stage, &hash)?;
         Ok(hash)
     }
@@ -76,7 +86,7 @@ impl Manager {
 
     fn object_bytes(&self, hash: &str) -> Result<Vec<u8>> {
         let path = self.object(hash)?;
-        let bytes = read(&path).at(&path)?;
+        let bytes = fs::bounded(File::open(&path).at(&path)?, &path, 256 * 1024 * 1024)?;
         if fs::digest(&bytes) != hash {
             return Err(bad_backup(hash));
         }
@@ -165,6 +175,12 @@ impl Manager {
 
     pub(crate) fn apply_state_preserving(&mut self, mut state: State, keep_modified: &BTreeSet<String>) -> Result<usize> {
         let changes = self.plan(&mut state, keep_modified)?;
+        let mut needed = 0u64;
+        for hash in changes.values().filter_map(|(_, after)| after.as_ref()) {
+            let path = self.object(hash)?;
+            needed = needed.saturating_add(symlink_metadata(&path).at(&path)?.len());
+        }
+        if needed > 0 { fs::space(self.root(), needed)?; }
         let id = uuid::Uuid::new_v4().simple().to_string();
         state.transaction = Some(id.clone());
         let pending = Pending { id, changes };

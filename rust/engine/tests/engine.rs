@@ -642,7 +642,10 @@ fn refresh_updates_installed_packs_together_and_reloads_an_inactive_zip() {
     let mut manager = library.open();
     let scan = manager.refresh_repositories().unwrap();
     assert!(scan.errors.is_empty());
-    assert_eq!(scan.updated, ["Extra", "Interface", "Shared"]);
+    assert!(scan.updated.is_empty());
+    assert_eq!(scan.proposals.keys().map(String::as_str).collect::<Vec<_>>(), ["Extra", "Interface", "Shared"]);
+    assert_eq!(fs::read(library.game.join("font")).unwrap(), b"old font");
+    manager.approve_updates(scan.proposals).unwrap();
     assert_eq!(fs::read(library.game.join("font")).unwrap(), b"corrected font");
     assert!(!library.game.join("new").exists());
     assert!(manager.refresh_repositories().unwrap().updated.is_empty());
@@ -668,13 +671,80 @@ fn refresh_preserves_remapping_and_retries_after_external_edit() {
     put(&installed, b"manual");
     put(source.join("files/font"), b"corrected");
     let scan = manager.refresh_repositories().unwrap();
-    assert_eq!(scan.errors.len(), 1);
+    assert!(manager.approve_updates(scan.proposals).is_err());
     assert!(scan.updated.is_empty() && scan.added.is_empty());
     assert_eq!(fs::read(&installed).unwrap(), b"manual");
     put(&installed, b"v1");
-    assert_eq!(manager.refresh_repositories().unwrap().updated, ["Interface"]);
+    let proposals = manager.refresh_repositories().unwrap().proposals;
+    put(source.join("files/font"), b"not reviewed");
+    manager.approve_updates(proposals).unwrap();
     assert_eq!(fs::read(installed).unwrap(), b"corrected");
     assert!(!library.game.join("font").exists());
+}
+
+#[test]
+fn source_change_requires_approval_even_for_inactive_mods() {
+    let lib = TestLibrary::new();
+    let mut m = lib.open();
+    let old = lib.pack("first/Pack", &[("files/test", b"v1")]);
+    let new = lib.pack("second/Pack", &[("files/test", b"v2")]);
+    m.watch(old.parent().unwrap()).unwrap();
+    m.scan_repositories().unwrap();
+    m.watch(new.parent().unwrap()).unwrap();
+    fs::remove_dir_all(&old).unwrap();
+    let scan = m.refresh_repositories().unwrap();
+    assert_eq!(m.state().mods["Pack"].import_source(), Some(old.as_path()));
+    assert_eq!(scan.proposals["Pack"].import_source(), Some(new.as_path()));
+    m.approve_updates(scan.proposals).unwrap();
+    assert_eq!(m.state().mods["Pack"].import_source(), Some(new.as_path()));
+    assert!(!lib.game.join("test").exists());
+}
+
+#[test]
+fn only_catalog_origin_exempts_executable_targets() {
+    let lib = TestLibrary::new();
+    let mut m = lib.open();
+    let dir = lib.pack("Pack", &[("files/Mod.DLL", b"fixture"), ("files/icon.png", b"img")]);
+    let spec = m.preview(dir, None).unwrap().spec;
+    assert_eq!(spec.sensitive_targets().collect::<Vec<_>>(), ["mod.dll"]);
+    m.save_github_mod("Pack", spec, &"1".repeat(40)).unwrap();
+    assert!(m.state().mods["Pack"].sensitive_targets().next().is_none());
+}
+
+#[test]
+fn oversized_manifest_is_rejected_before_parsing() {
+    let lib = TestLibrary::new();
+    let m = lib.open();
+    let dir = lib.pack("Pack", &[("files/icon", b"ok")]);
+    File::create(dir.join("powerbattle-patch.json")).unwrap().set_len(8 * 1024 * 1024 + 1).unwrap();
+    assert!(m.preview(dir, None).unwrap_err().to_string().contains("too large"));
+    assert!(!lib.home.join("objects").exists());
+}
+
+#[test]
+fn cleanup_protects_all_installations_and_blocks_on_pending_journal() {
+    let lib = TestLibrary::new();
+    let profile = Profile::open(&lib.home).unwrap();
+    let mut m = profile.manager(&lib.game).unwrap();
+    put(lib.game.join("one"), b"original");
+    m.add(lib.pack("Pack", &[("files/one", b"active")])).unwrap();
+    m.apply(["Pack"]).unwrap();
+    let journal = lib.db().join("pending.json");
+    let other = lib.tmp.path().join("second-installation");
+    fs::create_dir(&other).unwrap();
+    let mut second = profile.manager(&other).unwrap();
+    second.add(lib.pack("Other", &[("files/two", b"other")])).unwrap();
+    second.add(lib.pack("Unused", &[("files/three", b"unused")])).unwrap();
+    second.remove("Unused").unwrap();
+    put(&journal, b"{}");
+    assert!(profile.clean_unused().is_err());
+    fs::remove_file(journal).unwrap();
+    assert_eq!(profile.clean_unused().unwrap(), 6);
+    assert_eq!(profile.clean_unused().unwrap(), 0);
+    m.remove("Pack").unwrap();
+    assert_eq!(fs::read(lib.game.join("one")).unwrap(), b"original");
+    second.apply(["Other"]).unwrap();
+    assert_eq!(fs::read(other.join("two")).unwrap(), b"other");
 }
 
 #[test]
